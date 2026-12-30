@@ -17,9 +17,9 @@
 export const NS = 'notebook'
 
 export const zh = {
-  panel: '笔记本',
+  panel: 'notebook',
   /** The directory column's own heading, which is the product's name. */
-  library: '笔记本',
+  library: 'notebook',
   newFile: '新建文件',
   newDir: '新建目录',
   refresh: '刷新目录',
@@ -111,8 +111,8 @@ export type StringKey = keyof typeof zh
 export type T = (key: StringKey) => string
 
 export const en: Record<StringKey, string> = {
-  panel: 'Notebook',
-  library: 'Notebook',
+  panel: 'notebook',
+  library: 'notebook',
   newFile: 'New file',
   newDir: 'New folder',
   refresh: 'Refresh the folder',

@@ -621,7 +621,7 @@ walk(column, (element) => {
   const children = [element.props?.children].flat()
   for (const child of children) if (typeof child === 'string' && element.props?.className?.includes?.('sectionTitle')) headings.push(child)
 })
-check('the column is headed 笔记本', headings.includes('library'), headings.join('|'))
+check('the column is headed notebook', headings.includes('library'), headings.join('|'))
 
 const actions = []
 walk(column, (element) => {
@@ -1734,10 +1734,13 @@ check('the carried drawings are the text types the tree can list',
 // --- names ---------------------------------------------------------------------------
 const { DICTS } = exports
 const zhDict = DICTS.zh
-check('the panel is called 笔记本 in both places it appears',
-  zhDict.panel === '笔记本' && zhDict.library === '笔记本', `${zhDict.panel}/${zhDict.library}`)
-check('the English name is Notebook', DICTS.en.panel === 'Notebook' && DICTS.en.library === 'Notebook', DICTS.en.panel)
-check('the inventory title is the same name', localeMeta.zh.title === zhDict.panel, localeMeta.zh.title)
+check('the panel is called notebook in both places it appears',
+  zhDict.panel === 'notebook' && zhDict.library === 'notebook', `${zhDict.panel}/${zhDict.library}`)
+check('the English dictionary uses the same lower-case name',
+  DICTS.en.panel === 'notebook' && DICTS.en.library === 'notebook', DICTS.en.panel)
+check('the inventory title is the same name in both locales',
+  localeMeta.zh.title === 'notebook' && localeMeta.en.title === 'notebook',
+  `${localeMeta.zh.title}/${localeMeta.en.title}`)
 check('both dictionaries carry the same keys',
   Object.keys(zhDict).sort().join(',') === Object.keys(DICTS.en).sort().join(','), '')
 check('the action labels are present',

@@ -1,4 +1,4 @@
-# 笔记本 (dsh-notebook)
+# notebook (dsh-notebook)
 
 所见即所得的deepseek harness简易文本笔记插件
 
