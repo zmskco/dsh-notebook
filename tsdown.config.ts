@@ -38,13 +38,14 @@ export default defineConfig({
   dts: false,
   sourcemap: true,
   /**
-   * Everything but `react` has to end up *inside* the bundle: the loader answers
-   * `require` from its own module table, so a leaked specifier throws at
-   * materialization. `neverBundle` keeps the shell's own `react` external, and
+   * Everything but the shared shell modules has to end up *inside* the bundle:
+   * the loader answers `require` from its own module table, so a leaked specifier
+   * throws at materialization. `neverBundle` keeps the shell's `react` and its
+   * icon library (`@deepseek-ai/dsh-client-ui-primitives/client`) external, and
    * the editor core is forced in.
    */
   deps: {
-    neverBundle: ['react'],
+    neverBundle: ['react', '@deepseek-ai/dsh-client-ui-primitives/client'],
     // The editor core and the syntax colouring are forced in. Both ship as
     // ordinary npm packages, and a specifier that leaked out of the bundle would
     // throw at materialization, since the loader answers `require` only for its
@@ -54,13 +55,12 @@ export default defineConfig({
     // externalize" hint has nothing to warn about.
     onlyBundle: false,
   },
-  // A Client component cannot read the package filesystem, so artwork is
-  // inlined: `import iconUrl from '../../icon.png'` becomes a data URL, and each
-  // tree icon imported from `assets/material-icons/` becomes its SVG source
-  // string (which the tree renders inline — see `src/client/icons/material.tsx`).
-  // Two `loader` rows instead of a generated source of duplicated bytes keep the
-  // files under `assets/` the only copies of the drawings.
-  loader: { '.png': 'dataurl', '.svg': 'text' },
+  // A Client component cannot read the package filesystem, so each tree icon
+  // imported from `assets/material-icons/` becomes its SVG source string (which
+  // the tree renders inline — see `src/client/icons/material.tsx`). The sidebar
+  // and plugin-manager icons come from the shell's own icon library instead of
+  // bundling custom artwork.
+  loader: { '.svg': 'text' },
   // Classic JSX comes from `tsconfig.json` (`"jsx": "react"`): the shell answers
   // `react`, not `react/jsx-runtime`.
   outputOptions: {

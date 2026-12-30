@@ -1,8 +1,8 @@
 {
   "name": "@zmskco/dsh-notebook",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "笔记本 (Notebook) — a markdown notebook for the DeepSeek Harness workspace: file tree, WYSIWYG editor, autosave and an embedded AI chat.",
-  "icon": "./icon.png",
+  "icon": "./icon.svg",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/zmskco/dsh-notebook.git"
@@ -18,8 +18,7 @@
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.png",
-    "./icon.png": "./icon.png",
+    "./icon": "./icon.svg",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
@@ -29,7 +28,7 @@
     "lib/**/*.js",
     "cordis.patch.yml",
     "locale/*.json",
-    "icon.png",
+    "icon.svg",
     "assets/material-icons/LICENSE.txt",
     "assets/material-icons/NOTICE.md",
     "assets/highlight/LICENSE.txt",
@@ -49,7 +48,7 @@
   ],
   "engines": {
     "node": ">=20",
-    "dsh": "^0.2.2-alpha.2"
+    "dsh": "^0.4.1-alpha.1"
   },
   "dsh": {
     "bundle": {
@@ -57,7 +56,17 @@
     },
     "client": {
       "platform": "web",
-      "immediately": true
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-primitives"
+      ]
     }
   },
   "scripts": {
@@ -78,7 +87,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
-    "@types/react": "^18.3.0",
+    "@types/react": "~19.3.4",
     "highlight.js": "^11.12.0",
     "lowlight": "^3.3.0",
     "prosemirror-commands": "^1.7.2",

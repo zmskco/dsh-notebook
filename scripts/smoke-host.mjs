@@ -32,6 +32,9 @@ const check = (label, condition, detail) => {
   failures.push(label)
 }
 
+/** Every writeText call the stub received, so the test can assert the current DSH contract. */
+const fsWriteCalls = []
+
 /** A `FsService` over the real filesystem, rooted at one directory. */
 function createFs(rootDir) {
   const root = resolveAbs(rootDir)
@@ -79,7 +82,16 @@ function createFs(rootDir) {
       const raw = await readFile(key(target))
       return raw.subarray(range.offset, range.offset + range.length)
     },
-    async writeText(target, content) {
+    async writeText(target, content, options) {
+      // Current DSH requires FsWriteOptions with an integer createMode. Mirror its
+      // rejection of the retired `expected`-as-third-argument form so this smoke
+      // test fails if the plugin regresses to the old call shape.
+      if (typeof options !== 'object' || options === null
+        || !Number.isInteger(options.createMode)
+        || options.createMode < 0o000 || options.createMode > 0o777) {
+        throw Object.assign(new Error('writeText requires FsWriteOptions with createMode'), { code: 'FS_INVALID_ARGUMENT' })
+      }
+      fsWriteCalls.push({ target: key(target), options })
       await mkdir(dirname(key(target)), { recursive: true })
       await writeFile(key(target), content, 'utf8')
       return { operation: 'update', version: 'written', before: null, after: 'written' }
@@ -153,7 +165,6 @@ const ctx = {
         return async () => {}
       },
     },
-    requestRejection: () => undefined,
   },
   logger: {
     info: (...args) => logs.push(['info', args]),
@@ -461,9 +472,9 @@ try {
   // --- write boundary ------------------------------------------------------------------
   const stamped = []
   const realWrite = ctx.fs.writeText.bind(ctx.fs)
-  ctx.fs.writeText = async (target, content, expected, signal, policy) => {
+  ctx.fs.writeText = async (target, content, options, signal, policy) => {
     stamped.push(policy)
-    return await realWrite(target, content)
+    return await realWrite(target, content, options, signal, policy)
   }
   await call('save-file', { body: { project: '', path: '手稿', content: '# 手稿\n\n再写一句。' } })
   check('every write is stamped with the mode and this workspace as the boundary',
@@ -471,6 +482,9 @@ try {
     && stamped[0]?.mode === 'workspace-write'
     && String(stamped[0]?.workspaceRoot).startsWith(sep === '\\' ? root : root),
     JSON.stringify(stamped))
+  check('every text write requests the shared 0644 creation mode',
+    fsWriteCalls.length > 0 && fsWriteCalls.every(call => call.options.createMode === 0o644),
+    JSON.stringify(fsWriteCalls.map(call => call.options)))
   ctx.fs.writeText = realWrite
 
   // --- failures -------------------------------------------------------------------------
@@ -492,7 +506,6 @@ try {
     ...ctx,
     connection: {
       fetch: { register: (entry) => { staleRoutes.set(entry.path, entry); return async () => {} } },
-      requestRejection: () => undefined,
     },
     logger: {
       info: (...args) => staleLogs.push(['info', args]),

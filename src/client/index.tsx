@@ -17,7 +17,7 @@ import { NotebookPage } from './studio/NotebookPage'
 import { registerEntryMenu } from './menu'
 import { setMenuService } from './state/menus'
 import { DICTS, NS, fallbackT, zh } from './strings'
-import type { ClientContext } from './dsh'
+import type { ClientContext, WorkspaceSelectedHandler } from './dsh'
 
 // Re-exported for the artifact check. Directory navigation, the pane arithmetic
 // and the editor model are all pure where it matters, so the bundle check calls
@@ -147,8 +147,19 @@ export function apply(ctx: ClientContext): void {
   // not a panel's) uses for its labels.
   const t = fallbackT
 
-  for (const [locale, dict] of Object.entries(DICTS)) {
-    ctx.effect(() => ctx.locale.register(NS, locale, dict), `notebook: locale ${locale}`)
+  ctx.effect(() => ctx.locale.register(NS, DICTS), 'notebook: locale')
+
+  /**
+   * What the embedded Conversation's Hero does when the reader picks another
+   * Workspace: open that Workspace's blank Session as the main Session in place
+   * of the current one. The shell's `uiWorkspace` service owns the switch and
+   * calls `adopt` with the new Session id so the composer draft follows; read it
+   * per pick, because the service may arrive after this plugin activates.
+   */
+  const onWorkspaceSelected: WorkspaceSelectedHandler = (workspaceId, adopt) => {
+    const workspace = ctx.get('uiWorkspace')
+    if (workspace === undefined || typeof workspace.openWorkspace !== 'function') return Promise.resolve()
+    return workspace.openWorkspace(workspaceId, adopt)
   }
 
   // The tree's right-click menu. Registered here rather than from the panel because a
@@ -191,6 +202,7 @@ export function apply(ctx: ClientContext): void {
     name: 'main',
     key: PANEL_ID,
     locale: NS,
+    inject: () => ({ onWorkspaceSelected }),
     children: { [CHAT_SLOT]: { kind: 'single', scope: 'session-maybe' } },
   }, NotebookPage))
 

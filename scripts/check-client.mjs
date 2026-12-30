@@ -78,9 +78,15 @@ console.log(`client artifact: ${pkg.name}`)
 check('registers with window.__ModuleLoader__.load', typeof globalThis.__factory === 'function')
 check('registers under the package name', registeredId === pkg.name, `got ${String(registeredId)}`)
 
+const iconLibrary = {
+  IconEyeOutlineRegular: function IconEyeOutlineRegular(props) {
+    return createElement('IconEyeOutlineRegular', props)
+  },
+}
 const exports = globalThis.__factory(specifier => {
   if (specifier === 'react') return React
-  throw new Error(`unexpected require(${JSON.stringify(specifier)}) — everything but react must be inlined`)
+  if (specifier === '@deepseek-ai/dsh-client-ui-primitives/client') return iconLibrary
+  throw new Error(`unexpected require(${JSON.stringify(specifier)}) — everything but react and the icon library must be inlined`)
 })
 
 check('factory returns exports with apply()', typeof exports?.apply === 'function', `got ${typeof exports?.apply}`)
@@ -108,7 +114,13 @@ const menuServiceStub = {
 const availableAtActivation = new Map()
 const ctx = {
   locale: {
-    register: (ns, lang, dict) => { registrations.push({ kind: 'locale', ns, lang, dict }); return () => {} },
+    register: (ns, localeOrDicts, dict) => {
+      const entries = typeof localeOrDicts === 'string'
+        ? [[localeOrDicts, dict]]
+        : Object.entries(localeOrDicts)
+      for (const [lang, entriesDict] of entries) registrations.push({ kind: 'locale', ns, lang, dict: entriesDict })
+      return () => {}
+    },
     bind: () => (key) => key,
   },
   slots: {
@@ -1529,33 +1541,34 @@ check('a selection lets the colour show through instead of covering it',
   /\.dsh-notebook-srcInput::selection\{[^}]*transparent/.test(css), '')
 
 // --- one icon set --------------------------------------------------------------------
-// The gem's paths moved out of `glyphs.tsx` when the sidebar row started drawing the
-// artwork itself, so the "one stroke family" rule covers the in-panel glyphs only.
+// The panel's in-panel glyphs are Lucide's 24-grid stroke family. The sidebar entry
+// and the Plugin Manager card use the shell's own icon library instead, so they are
+// checked below against the external module and the SVG resource.
 check('every in-panel glyph is drawn on the Lucide grid at one weight',
   source.includes('strokeWidth: 2') && !source.includes('strokeWidth: 1.6')
   && (source.match(/viewBox: "0 0 24 24"/g) ?? []).length === 1, '')
-// The sidebar row and the inventory card must show the same artwork. DSH reads the
-// card's icon from `icon.png` (it refuses other formats, and `.ico` by name), and the
-// bundle inlines those exact bytes, so both are compared with the PNG itself.
-const pluginIcon = await readFile(new URL('../icon.png', import.meta.url))
-const iconWidth = pluginIcon.length >= 24 ? pluginIcon.readUInt32BE(16) : 0
-const iconHeight = pluginIcon.length >= 24 ? pluginIcon.readUInt32BE(20) : 0
-check('the plugin icon is a PNG inside the metadata size limit',
-  pluginIcon.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+// DSH reads the Plugin Manager card's icon from the exported SVG resource. It must
+// be self-contained SVG geometry and stay under the Host's 256 KiB metadata limit.
+const pluginIcon = await readFile(new URL('../icon.svg', import.meta.url))
+const iconSource = pluginIcon.toString('utf8')
+check('the plugin icon is an SVG inside the metadata size limit',
+  iconSource.trimStart().startsWith('<svg') && iconSource.includes('viewBox="0 0 16 16"')
   && pluginIcon.length <= 256 * 1024, `${pluginIcon.length} bytes`)
-check('the plugin icon is a square large enough for the inventory card',
-  iconWidth === 256 && iconHeight === 256, `${iconWidth}x${iconHeight}`)
-check('the manifest points DSH at that PNG',
-  pkg.icon === './icon.png' && pkg.exports['./icon'] === './icon.png'
-  && pkg.files.includes('icon.png'), JSON.stringify({ icon: pkg.icon, export: pkg.exports['./icon'] }))
-const artwork = `data:image/png;base64,${pluginIcon.toString('base64')}`
+check('the plugin icon carries the library eye glyph, not a custom image',
+  iconSource.includes('M1.5 8C3.36 4.41') && iconSource.includes('r="2.25"')
+  && !iconSource.includes('<image') && !iconSource.includes('<script'), '')
+check('the manifest points DSH at that SVG',
+  pkg.icon === './icon.svg' && pkg.exports['./icon'] === './icon.svg'
+  && pkg.files.includes('icon.svg'), JSON.stringify({ icon: pkg.icon, export: pkg.exports['./icon'] }))
+check('the legacy custom PNG artwork is gone',
+  !source.includes('data:image/png;base64') && !source.includes('icon.png'), 'the bundle still inlines custom artwork')
 const mark = sidebarEntry?.component?.({ size: 18, active: false })
-check('the sidebar row draws the plugin artwork, not a monochrome glyph',
-  mark?.type === 'img' && mark.props.src === artwork, mark === undefined ? 'no component' : String(mark.type))
+check('the sidebar row uses the shell icon library, not custom artwork',
+  mark?.type === iconLibrary.IconEyeOutlineRegular, mark === undefined ? 'no component' : String(mark.type))
 check('the artwork follows the edge the sidebar asks for',
-  mark?.props.width === 18 && mark.props.height === 18, `${String(mark?.props.width)}x${String(mark?.props.height)}`)
-check('the bundle inlines icon.png, so the packet ships one copy',
-  source.includes(artwork), 'the bundle does not carry icon.png')
+  mark?.props.size === 18, String(mark?.props.size))
+check('the icon library stays external to the bundle',
+  source.includes('@deepseek-ai/dsh-client-ui-primitives/client'), 'the bundle did not keep the icon-library import')
 
 // --- the tree's type artwork ---------------------------------------------------------
 // Material Icon Theme's associations are data, so they are checked as data: the exact

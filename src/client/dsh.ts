@@ -29,6 +29,11 @@ export interface SlotRegistration {
    * a live Session.
    */
   children?: Record<string, { kind: string; scope: string }>
+  /**
+   * Business-face factory whose return value is merged into the component's
+   * props. Current DSH passes this face in addition to the slot's standard kit.
+   */
+  inject?: () => Record<string, unknown>
 }
 
 export interface SlotsService {
@@ -43,8 +48,8 @@ export interface SlotsService {
 
 export interface LocaleService {
   register(ns: string, locale: string, dict: Record<string, string>): () => void
+  register(ns: string, dicts: Record<string, Record<string, string>>): () => void
   bind(ns: string): (key: string) => string
-  getLocale(): { id: string }
 }
 
 /**
@@ -71,23 +76,21 @@ export interface UiWorkspaceService {
     readonly clearPreviousDraft?: boolean
     readonly agentPreset?: string
   }): void
+  /**
+   * Open a Workspace's blank Session as the main Session in place of the one
+   * currently shown. `beforeOpen` receives the new Session id synchronously with
+   * the switch, so an embedded Conversation can adopt the draft it replaces.
+   */
+  openWorkspace(workspaceId: string, beforeOpen?: (sessionId: string) => void, options?: {
+    readonly agentPreset?: string
+  }): Promise<void>
 }
 
-/**
- * The slice of the shell's `layout` service this plugin calls.
- *
- * Declared rather than imported, like {@link UiWorkspaceService}. Read from the
- * live Client service (`cordis_inspect_query` -> client `Service`, `layout`).
- */
-export interface LayoutService {
-  /** Show one registered panel; the shell throws for an id it does not know. */
-  selectPanel(panelId: string): void
-  /** The observable the main region reads its occupant from. */
-  readonly panelInfo: {
-    getSnapshot(): { readonly activePanelId: string | null }
-    subscribe(listener: () => void): () => void
-  }
-}
+/** Handles a Workspace the embedded Hero picker chose. */
+export type WorkspaceSelectedHandler = (
+  workspaceId: string,
+  adopt: (sessionId: string) => void,
+) => Promise<void>
 
 /**
  * The slice of the shell's `contextMenus` service this plugin calls.
@@ -153,7 +156,7 @@ export interface MenuContribution {
 
 export interface ContextMenusService {
   register(contribution: MenuContribution): () => void
-  open(target: ContextMenuTarget, point: { x: number, y: number }): void
+  open(target: ContextMenuTarget, point: { x: number, y: number }, options?: { readonly opener?: string }): void
   notify(text: string, success?: boolean): void
 }
 
@@ -188,7 +191,6 @@ export interface ClientContext {
    * appear later, use {@link inject}.
    */
   get(name: 'uiWorkspace'): UiWorkspaceService | undefined
-  get(name: 'layout'): LayoutService | undefined
   get(name: 'contextMenus'): ContextMenusService | undefined
   get(name: string): unknown
 }

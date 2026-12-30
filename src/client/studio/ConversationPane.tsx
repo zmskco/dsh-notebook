@@ -31,6 +31,7 @@
 import * as React from 'react'
 import { useEffect } from 'react'
 import { api, bindSession } from '../api'
+import type { WorkspaceSelectedHandler } from '../dsh'
 import type { T } from '../strings'
 
 /** The parts of a Session snapshot this pane reads to describe the shell. */
@@ -40,7 +41,6 @@ export interface SessionSnapshotLike {
   running?: boolean
   promptAttempted?: boolean
   openState?: string
-  subagent?: { address?: { mode?: string }; parentAvailable?: boolean }
 }
 
 /** The parts of the Conversation snapshot this pane reads. */
@@ -80,6 +80,12 @@ export interface ConversationPaneProps {
    * is serving — so the focus call below needs the two together, here.
    */
   projectId?: string | undefined
+  /**
+   * Opens a Workspace picked in the shared Conversation's blank-session Hero.
+   * Passed down from the page's `main` registration; the shared content requires
+   * a handler in current DSH even when the Hero never opens.
+   */
+  onWorkspaceSelected?: WorkspaceSelectedHandler
 }
 
 /** The phase the factory expects, and whether the centered hero shows. */
@@ -116,14 +122,7 @@ export function conversationShell(input: {
     || (session.blank !== true && session.awaitingFirstTurn !== true)
     || session.running === true
   const shellPhase = active ? 'active' : session.promptAttempted === true ? 'engaging' : 'blank'
-
-  // A restored continuable subagent waits for a Host summary before its parent's
-  // availability is known; the composer stays hidden rather than briefly showing
-  // the parent-offline takeover.
-  const parentPending = session.subagent?.address?.mode === 'continuable'
-    && session.subagent.parentAvailable === undefined
   const settling = (shellPhase === 'blank' && session.openState === 'loading' && summaryBlank !== true)
-    || parentPending
   const hero = shellPhase === 'blank' && (session.openState === 'open' || summaryBlank === true)
 
   return settling ? { phase: 'settling', hero: false } : { phase: hero ? 'hero' : 'active', hero }
@@ -138,7 +137,10 @@ export const CHAT_SLOT = 'notebook.chat'
  * @returns the embedded conversation, or a short note when the shell cannot host it.
  */
 export function ConversationPane(props: ConversationPaneProps): React.ReactElement {
-  const { renderFactorySlot, sessionId, useSession, useConversation, useSessions, t, projectId } = props
+  const {
+    renderFactorySlot, sessionId, useSession, useConversation, useSessions, t, projectId,
+    onWorkspaceSelected = () => Promise.resolve(),
+  } = props
   const session = useSession?.(value => value)
   const conversation = useConversation?.(value => value)
   const summaryBlank = useSessions?.(
@@ -191,6 +193,9 @@ export function ConversationPane(props: ConversationPaneProps): React.ReactEleme
         variant: 'embedded',
         phase: shell.phase,
         hero: shell.hero,
+        // Current DSH requires the picker callback on every occurrence of the
+        // shared Conversation content, not only on the main panel.
+        onWorkspaceSelected,
       }))
 
   return React.createElement('div', { className: 'dsh-notebook-chat', 'data-session': sessionId ?? '' }, body)

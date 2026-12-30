@@ -63,9 +63,23 @@ export type FsMoveOutcome = {
   sourceFailure: { code: string; message: string }
 }
 
+/** Guard for a full-file write; omitting it allows unconditional creation or replacement. */
+export type FsWriteIntent =
+  | { kind: 'createIfAbsent' }
+  | { kind: 'replaceIfVersion'; version: string }
+
+/** Permissions for a new file and the optional guard for a full-file write. */
+export interface FsWriteOptions {
+  /** POSIX creation mode before the host umask (integer 0o000 through 0o777). Replacements keep the target's rwx bits. */
+  readonly createMode: number
+  /** Reject an unexpected target or version. Omit to allow unconditional creation or replacement. */
+  readonly expected?: FsWriteIntent | undefined
+}
+
 export interface SandboxExecutionPolicy {
   mode: 'read-only' | 'workspace-write' | 'danger-full-access'
   workspaceRoot: string
+  additionalWritableRoots?: readonly string[]
   sessionId?: string
 }
 
@@ -83,7 +97,7 @@ export interface FsService {
   writeText(
     target: FsTarget,
     content: string,
-    expected?: unknown,
+    options: FsWriteOptions,
     signal?: AbortSignal,
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsWriteOutcome>
@@ -111,7 +125,7 @@ export interface FsService {
     options: {
       hunks?: readonly unknown[]
       expectedSource?: { version: string }
-      expectedDestination?: { kind: 'createIfAbsent' } | { kind: 'replaceIfVersion'; version: string }
+      expectedDestination?: FsWriteIntent
     },
     signal?: AbortSignal,
     sandboxPolicy?: SandboxExecutionPolicy,
@@ -120,46 +134,6 @@ export interface FsService {
   stat(target: FsTarget, signal?: AbortSignal): Promise<FsInfo | undefined>
   contains(parent: FsTarget, child: FsTarget): boolean
   processPath(target: FsTarget): string
-}
-
-/** The single content block this plugin produces in tool results. */
-export interface TextBlock {
-  type: 'text'
-  text: string
-}
-
-export interface ToolRunContext {
-  readonly signal: AbortSignal
-  readonly arguments: unknown
-  readonly name: string
-  /**
-   * The Agent this call belongs to, when the registry dispatched it for one.
-   *
-   * Read from the live `tools` contract: `ToolRunContext extends ToolExecution
-   * extends ToolExecutionInput`, whose `agent?: Agent` exposes `id: SessionId`.
-   * This is how a tool learns *which* workspace its story root is — the id goes
-   * to {@link AgentsService.get}, and the session header carries the cwd.
-   */
-  readonly agent?: { readonly id: string }
-}
-
-/** A model-facing tool argument object: unvalidated at the type level by design. */
-export type ToolArgs = Record<string, unknown>
-
-export interface ToolDefinition {
-  name: string
-  description: string
-  parameters: Record<string, unknown>
-  output: {
-    schema: Record<string, unknown>
-    render(args: ToolArgs, value: ToolArgs): TextBlock[]
-  }
-  timeoutMs?: number
-  execute(args: ToolArgs, exec: ToolRunContext): Promise<unknown>
-}
-
-export interface ToolRegistry {
-  register(definition: ToolDefinition): () => void
 }
 
 /** A named HTTP route on the browser carrier. */
@@ -185,10 +159,6 @@ export interface ConnectionFetchRoute {
 
 export interface ConnectionService {
   readonly fetch: { register(route: ConnectionFetchRoute): () => Promise<void> }
-  /** Host/Origin fence plus browser authentication; `undefined` means admitted. */
-  requestRejection(request: { headers: Headers | Record<string, string | readonly string[] | undefined> }): 401 | 403 | undefined
-  /** Add the process token to an ordinary Web application URL. */
-  authenticatedUrl(baseUrl: string): string
 }
 
 /** DSH's three file-sandbox modes, weakest first. */
@@ -208,12 +178,14 @@ export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
  *
  * Structurally DSH's own `SandboxPolicyRequest`: the Session travels whole, not
  * as an id, because the service folds the Session's `sandbox/mode` override and
- * its immutable `header.cwd` into the answer.
+ * its effective working directory (falling back to `header.cwd`) into the answer.
  */
 export interface SandboxPolicyRequest {
   session?: AgentHandle['session']
   /** An approved explicit mode for this one call, which outranks the Session's. */
   mode?: SandboxMode
+  /** Enclosing execution identity whose registered escalation outranks the Session's. */
+  parent?: symbol
 }
 
 export interface SandboxPolicyService {
@@ -227,16 +199,6 @@ export interface SandboxPolicyService {
   resolve(request?: SandboxPolicyRequest): SandboxExecutionPolicy
 }
 
-export interface PromptSection {
-  name: string
-  order: number
-  text: string | ((context: { scope?: unknown }) => string)
-}
-
-export interface SystemPromptService {
-  section(section: PromptSection): () => void
-}
-
 /**
  * The parts of `ctx.workingDirectory` this plugin reads.
  *
@@ -244,15 +206,20 @@ export interface SystemPromptService {
  * workspace, and stays the story root's anchor (`root.ts` uses it on purpose).
  * The *effective* directory is the one the model's own tools resolve against,
  * and the panel moves it into the open story so relative paths land in the book
- * the author is writing: `set` commits a durable `working-directory/change` and
- * queues the same notice the `cd` tool produces.
+ * the author is writing: `set` commits a durable `workspace-root/change` and
+ * queues the working-directory notice for local tool calls.
  */
 export interface WorkingDirectoryService {
   readonly defaultDirectory: string
   /** The effective directory without filesystem I/O; `header.cwd` when unset. */
-  get(agent: AgentHandle): string
+  get(session: AgentHandle['session']): string
   /** Commit one Session's directory, returning it; rejects when it is not there. */
-  set(agent: AgentHandle, path: string, signal?: AbortSignal): Promise<string>
+  set(
+    agent: AgentHandle,
+    path: string,
+    signal?: AbortSignal,
+    host?: { readonly id: string; readonly cwd: string } | null,
+  ): Promise<string>
 }
 
 export interface Logger {
@@ -299,8 +266,6 @@ export interface PluginContext {
   readonly webServer: WebServerService
   readonly connection: ConnectionService
   readonly logger: Logger
-  get(name: 'tools'): ToolRegistry | undefined
-  get(name: 'systemPrompt'): SystemPromptService | undefined
   get(name: 'sandboxPolicy'): SandboxPolicyService | undefined
   get(name: 'agents'): AgentsService | undefined
   /**

@@ -44,6 +44,15 @@ const SKIP_DIRS = new Set(['.git', '.hg', '.svn', 'node_modules'])
  */
 const MAX_SNIFFS_PER_LISTING = 400
 
+/**
+ * Creation mode for notebook text files.
+ *
+ * Notes are ordinary shared workspace files, so new files request 0644 (subject
+ * to the host umask), matching DSH's text-file tools. Replacing an existing file
+ * preserves its current permission bits.
+ */
+const WORKSPACE_FILE_MODE = 0o644
+
 /** A root that has been resolved and proven to be a directory. */
 export interface OpenRoot {
   id: string
@@ -297,7 +306,7 @@ export class ProjectStore {
     await this.ensureParent(project, safe)
     const target = await this.resolveInside(project, safe)
     try {
-      await this.fs.writeText(target, content, undefined, undefined, this.writePolicy)
+      await this.fs.writeText(target, content, { createMode: WORKSPACE_FILE_MODE }, undefined, this.writePolicy)
     } catch (error: unknown) {
       throw asNotebookError(error, `cannot write ${safe}`)
     }

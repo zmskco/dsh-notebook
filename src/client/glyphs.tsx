@@ -11,13 +11,14 @@
  * actions, the column switches and the conversation toggle are 24×24 stroke
  * drawings — `fill: none`, `stroke: currentColor`, 2px stroke, round caps and
  * joins — so the heading and the sidebar read as one family, and an icon can be
- * swapped for another Lucide name without a redraw. The plugin's own mark,
- * {@link PanelIcon}, is the exception: it is the package's colorful artwork.
+ * swapped for another Lucide name without a redraw. The panel's sidebar entry
+ * and its Plugin Manager card use the shell's own icon library instead: a plain
+ * preview (eye) glyph, {@link PanelIcon}, rather than custom artwork.
  *
  * Lucide's glyphs are inlined as path data rather than imported from the package:
- * the client bundle has no runtime dependency outside React (see `check:client`),
- * and Lucide ships hundreds of kilobytes of components for the shapes the
- * toolbar needs.
+ * the client bundle resolves only React and the shell's icon library from the
+ * module table (see `check:client`), and Lucide ships hundreds of kilobytes of
+ * components for the shapes the toolbar needs.
  *
  * Sizes are one number, not six: {@link GLYPH_SIZE} for everything inside the
  * panel (so a toolbar button and a tree row are the same height — the tree's
@@ -27,7 +28,7 @@
  * weight consistent.
  */
 import * as React from 'react'
-import iconUrl from '../../icon.png'
+import { IconEyeOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /** The edge length every in-panel glyph uses. */
 export const GLYPH_SIZE = 16
@@ -67,24 +68,15 @@ export interface PanelIconProps {
 }
 
 /**
- * The plugin's own mark: the colorful gem artwork, `icon.png`.
+ * The sidebar entry: the shell icon library's ordinary preview (eye) glyph.
  *
- * The package owns one piece of art — the faceted blue gem on its dark tile — and
- * the sidebar entry shows that art itself rather than a line drawing of it, so the
- * row looks like the inventory card. The build inlines the PNG (`loader: {'.png':
- * 'dataurl'}` in `tsdown.config.ts`), because a Client component has no access to
- * the package filesystem.
+ * The icon is a component from `@deepseek-ai/dsh-client-ui-primitives/client`, so
+ * it inherits the shell's icon colour and stroke weight and needs no bundled
+ * image. The Plugin Manager card draws `icon.svg`, the same library glyph as a
+ * self-contained file for the Host's metadata reader.
  */
 export function PanelIcon({ size = 18 }: PanelIconProps): React.ReactElement {
-  return React.createElement('img', {
-    src: iconUrl,
-    width: size,
-    height: size,
-    alt: '',
-    'aria-hidden': true,
-    focusable: false,
-    style: { display: 'block', objectFit: 'contain' },
-  })
+  return React.createElement(IconEyeOutlineRegular, { size })
 }
 
 export interface PlusIconProps {

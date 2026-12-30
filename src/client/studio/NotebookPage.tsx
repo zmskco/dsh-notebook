@@ -24,6 +24,7 @@ import { loadPrefs, savePrefs } from '../state/editor-prefs'
 import type { EditorPrefs } from '../state/editor-prefs'
 import { WORKSPACE_PROJECT } from '../api'
 import type { NotebookState } from '../../host/types'
+import type { WorkspaceSelectedHandler } from '../dsh'
 import { ErrorNote, Grip, StyleSheet } from '../ui'
 
 export interface NotebookPageProps {
@@ -38,11 +39,17 @@ export interface NotebookPageProps {
    * studio page without the chat column instead of failing to render.
    */
   renderSlot?: (key: string, owner?: Record<string, unknown>) => React.ReactNode
+  /**
+   * Opens a Workspace picked in the embedded Conversation's Hero. Handed down
+   * from the `main` registration's injected face.
+   */
+  onWorkspaceSelected?: WorkspaceSelectedHandler
 }
 
 export function NotebookPage(props: NotebookPageProps): React.ReactElement {
   const seat = props.t
   const renderSlot = props.renderSlot
+  const onWorkspaceSelected = props.onWorkspaceSelected
   const t: T = useCallback((key: StringKey) => {
     if (seat !== undefined) {
       try {
@@ -155,7 +162,10 @@ export function NotebookPage(props: NotebookPageProps): React.ReactElement {
   //
   // The owner props the pane needs to focus the Session it serves on the same
   // directory this page is rooted at (see `ConversationPane`).
-  const chat = renderSlot === undefined ? null : renderSlot(CHAT_SLOT, { projectId: WORKSPACE_PROJECT })
+  const chat = renderSlot === undefined ? null : renderSlot(CHAT_SLOT, {
+    projectId: WORKSPACE_PROJECT,
+    onWorkspaceSelected,
+  })
 
   // The widths travel as CSS variables rather than as props, because the
   // conversation column is rendered by a component this one does not own — it

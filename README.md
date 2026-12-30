@@ -35,6 +35,10 @@ https://github.com/zmskco/dsh-notebook
 @zmskco/dsh-notebook
 ```
 
+## 兼容版本
+
+当前版本适配 DeepSeek Harness `0.4.1-alpha.1`（`engines.dsh: ^0.4.1-alpha.1`）。写入文本时按 DSH 的约定为新建文件请求 `0644` 权限（受系统 umask 约束，替换文件保留原权限）。侧栏入口与插件页图标使用 DSH 内置图标库的预览（眼睛）图标，不再携带自定义图标图片。
+
 ## 代码高亮
 
 围栏代码块（markdown 里的 \`\``块）与源码文件（`*.py**`、`*.go`、`Dockerfile\` …）用同一套配色。
@@ -62,4 +66,4 @@ npm pack --dry-run     # 看 tarball 内容
 
 ## 许可
 
-MIT
+MIT。目录树的类型图标来自 [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme)（MIT）；面板内的工具栏线性图标来自 [Lucide](https://lucide.dev)（ISC）；插件图标 `icon.svg` 与侧栏入口使用 DSH 图标库的预览（眼睛）图标。
