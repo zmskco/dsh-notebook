@@ -308,21 +308,26 @@ check('a broken depth still draws a row',
   `${String(rowIndent(Number.NaN))} ${String(rowIndent(-3))}`)
 
 // --- layout and typography ------------------------------------------------------
-const { DEFAULT_LAYOUT, SIDE_MIN, clampPane, loadLayout, readLayout, resizePane, toggleTalking } = exports
+// The AI conversation is a tab inside the editor now, so the layout is one
+// directory width and one boundary; the old chat width and column flag are gone.
+const { DEFAULT_LAYOUT, SIDE_MIN, clampPane, loadLayout, readLayout, resizePane, SIDE_MAX } = exports
 check('the directory column opens at 300px', DEFAULT_LAYOUT.side === 300, String(DEFAULT_LAYOUT.side))
-check('the conversation column opens at 400px', DEFAULT_LAYOUT.chat === 400, String(DEFAULT_LAYOUT.chat))
+check('the layout no longer stores a conversation width or column flag',
+  !('chat' in DEFAULT_LAYOUT) && !('talking' in DEFAULT_LAYOUT), JSON.stringify(DEFAULT_LAYOUT))
 check('the directory column cannot be dragged narrower than its heading',
   // Six 24px heading icons, the column's name, 2px gaps and 26px of padding is what
   // this number is measured from; below it the name would have to truncate to make
   // room for the controls.
   SIDE_MIN >= 220, String(SIDE_MIN))
-check('the document keeps its minimum width', resizePane({ side: SIDE_MIN, chat: 400 }, 'side', 900, 1000).side <= 1000 - 360 - 400,
-  JSON.stringify(resizePane({ side: SIDE_MIN, chat: 400 }, 'side', 900, 1000)))
-check('a pane is clamped to its bounds', clampPane(50, SIDE_MIN, 520) === SIDE_MIN && clampPane(9000, SIDE_MIN, 520) === 520, '')
+check('the document keeps its minimum width', resizePane({ side: SIDE_MIN }, 900, 1000).side <= 1000 - 360,
+  JSON.stringify(resizePane({ side: SIDE_MIN }, 900, 1000)))
+check('the directory column still respects its own ceiling',
+  resizePane({ side: SIDE_MIN }, 9000, 10000).side === SIDE_MAX, String(resizePane({ side: SIDE_MIN }, 9000, 10000).side))
+check('a pane is clamped to its bounds', clampPane(50, SIDE_MIN, SIDE_MAX) === SIDE_MIN && clampPane(9000, SIDE_MIN, SIDE_MAX) === SIDE_MAX, '')
 check('a broken stored layout still opens',
   readLayout('{not json').side === DEFAULT_LAYOUT.side, JSON.stringify(readLayout('{not json')))
-check('hiding the conversation keeps the directory width',
-  toggleTalking(DEFAULT_LAYOUT).talking === false && toggleTalking(DEFAULT_LAYOUT).side === DEFAULT_LAYOUT.side)
+check('a layout saved by the three-column build migrates to the directory width alone',
+  (() => { const old = readLayout('{"side":320,"chat":400,"talking":true}'); return old.side === 320 && !('chat' in old) && !('talking' in old) })(), '')
 check('the layout is read back from storage', loadLayout !== undefined)
 
 const { clampSize, DEFAULT_PREFS, FONT_IDS, FONT_STACKS, PAPER_IDS, readPrefs } = exports
@@ -581,6 +586,27 @@ check('a line break from the Host is drawn as the textarea draws it',
 const { AUTOSAVE_MS, NotebookTab } = exports
 check('autosave is under two seconds', AUTOSAVE_MS > 0 && AUTOSAVE_MS <= 2000, String(AUTOSAVE_MS))
 
+// The conversation props a real page hands the editor. The component is driven
+// through a stub renderer here; only the toolbar and tab strip are asserted.
+const chatHarness = {
+  onCreateChat: async () => ({
+    sessionId: 'session-test',
+    reference: { release: () => {} },
+  }),
+  canRestoreChat: true,
+  onRestoreChat: async sessionId => ({
+    sessionId,
+    reference: { release: () => {} },
+  }),
+  chatHistory: [
+    { sessionId: 'session-old', title: '旧的对话', updatedAt: 1000, running: false },
+    { sessionId: 'session-test', title: '正在聊的对话', updatedAt: 2000, running: true },
+  ],
+  renderChat: (tab, active) => React.createElement('div', {
+    'data-test-chat-tab': tab.id,
+    'data-chat-active': active ? 'true' : 'false',
+  }, tab.error ?? 'chat'),
+}
 let column
 try {
   column = NotebookTab({
@@ -588,8 +614,7 @@ try {
     side: DEFAULT_LAYOUT.side,
     onSideResize: () => {},
     canChat: true,
-    chatVisible: true,
-    onToggleChat: () => {},
+    ...chatHarness,
     prefs: { font: 'system', size: 15, paper: 'plain' },
     onPrefsChange: () => {},
   })
@@ -642,7 +667,7 @@ check('the conversation switch is not in the directory column any more',
       const action = element.props?.['data-action'] ?? element.props?.attrs?.['data-action']
       if (typeof action === 'string') inPane.push(action)
     })
-    return !inPane.includes('toggle-chat') && inPane.includes('rename') && inPane.includes('delete')
+    return !inPane.includes('new-chat') && inPane.includes('rename') && inPane.includes('delete')
   })(), 'the switch is still in the directory column')
 check('the story picker and its create button are gone',
   !labels.includes('newStory') && !source.includes('data-picker') && !source.includes('create-project'),
@@ -703,11 +728,21 @@ check('the empty row commits on Enter and cancels on Escape',
 // The tab model is pure, so the rules that matter are asserted as data: one buffer
 // per open file, a second click activating rather than re-reading, and a close that
 // lands on the neighbouring tab rather than on no tab at all.
-const { closeFile, fileNameOf, findFile, nextActive, openFile, patchFile, planCloseAll, TabStrip } = exports
+const {
+  applyChatTitles, attachChatSession, chatHistoryOf, chatKey, chatRelativeTime, chatSessionTitlesOf, closeFile,
+  closeTab, failChatSession, fileKey, fileNameOf, findChat, findChatBySession, findFile, findTab,
+  findNewSessionTab, isChatTab, nextActive, openChatTab, openFile, patchFile, planCloseAll, sameWorkspacePath,
+  TabStrip, tabKey,
+} = exports
 /** The tree's icon component, by another name: the artwork section below binds `TreeIcon`. */
 const TreeRowIcon = exports.TreeIcon
+/** The conversation glyph an AI tab draws. */
+const ChatTabIcon = exports.ChatIcon
+/** The history glyph the toolbar's history button draws. */
+const HistoryTabIcon = exports.HistoryIcon
 /** The label rule, checked as data: two chapters can hold a file with one name. */
 const tabLabel = exports.tabLabel
+const tabDisplayName = exports.tabDisplayName
 check('a tab model exists', [closeFile, fileNameOf, findFile, nextActive, openFile, patchFile, TabStrip].every(fn => typeof fn === 'function'), '')
 check('a tab is named the way the tree names the row',
   fileNameOf('笔记/第一章') === '第一章' && fileNameOf('第一章') === '第一章', fileNameOf('笔记/第一章'))
@@ -723,6 +758,126 @@ check('re-opening an open file changes nothing, so its buffer survives',
   openFile(opened, '第一章') === opened, 'the array was rebuilt')
 check('a seeded tab needs no read',
   openFile([], '新章', { draft: '# 新章\n\n', mode: 'wysiwyg' })[0]?.loading === false, '')
+// AI conversations share the strip with files from the first click. Each click
+// adds a new numbered tab before the Host has created its Session.
+const firstChat = openChatTab(opened)
+const chatOne = firstChat.tab
+check('a new AI tab opens at once, loading, after the files in strip order',
+  firstChat.tabs.length === opened.length + 1 && chatOne.kind === 'chat' && chatOne.loading === true
+  && tabKey(chatOne) === chatKey('ai-1') && firstChat.tabs.at(-1) === chatOne && chatOne.ordinal === 1,
+  JSON.stringify(chatOne))
+const secondChat = openChatTab(firstChat.tabs)
+const chatTwo = secondChat.tab
+check('clicking again opens another distinct AI tab',
+  secondChat.tab.id !== chatOne.id && chatTwo.ordinal === 2 && tabKey(chatTwo) === chatKey('ai-2')
+  && findChat(secondChat.tabs, 'ai-1') !== undefined && findChat(secondChat.tabs, 'ai-2') === chatTwo,
+  JSON.stringify(secondChat.tab))
+const released = []
+check('a chat tab id and its visible number are never reused after the strip empties',
+  (() => { const again = openChatTab([], 3).tab; return again.id === 'ai-3' && again.ordinal === 3 })(),
+  JSON.stringify(openChatTab([], 3).tab))
+const attachedChat = attachChatSession(secondChat.tabs, 'ai-1', {
+  sessionId: 'session-one',
+  reference: { release: () => { released.push('one') } },
+})
+check('attaching a Session fills that chat tab only',
+  findChat(attachedChat, 'ai-1')?.loading === false
+  && findChat(attachedChat, 'ai-1')?.session?.sessionId === 'session-one'
+  && findChat(attachedChat, 'ai-1')?.error === undefined
+  && findChat(attachedChat, 'ai-2')?.session === undefined && findChat(attachedChat, 'ai-2')?.loading === true,
+  JSON.stringify(attachedChat.at(-2)))
+const failedChat = failChatSession(attachedChat, 'ai-2', 'create failed')
+check('a failed AI tab stays where the click put it and shows why',
+  findChat(failedChat, 'ai-2')?.loading === false && findChat(failedChat, 'ai-2')?.error === 'create failed'
+  && findChat(failedChat, 'ai-2')?.session === undefined,
+  JSON.stringify(findChat(failedChat, 'ai-2')))
+check('a chat tab is found by its key without confusing it with a file',
+  isChatTab(chatOne) === true && isChatTab(opened[0]) === false
+  && findTab(attachedChat, chatKey('ai-1'))?.kind === 'chat' && findTab(attachedChat, fileKey('第一章'))?.kind === 'file'
+  && findTab(attachedChat, 'missing') === undefined && findChat(attachedChat, '第一章') === undefined,
+  '')
+// Restoring an earlier Session pins a new tab to that existing id and title, and
+// the same Session is never mounted in two tabs: the open one is found and reused.
+const restoredTab = openChatTab(attachedChat, 9, { sessionId: 'session-old', title: '旧的对话' }).tab
+const withRestored = [...attachedChat, restoredTab]
+check('restoring names the tab by the Session title and records its id',
+  restoredTab.sessionId === 'session-old' && restoredTab.title === '旧的对话' && restoredTab.loading === true
+  && tabDisplayName(attachedChat, restoredTab, key => key) === '旧的对话'
+  && findChat(attachedChat, 'ai-1')?.sessionId === 'session-one',
+  JSON.stringify(restoredTab))
+check('an open Session is found so restoring it again switches instead of duplicating',
+  findChatBySession(withRestored, 'session-old') === restoredTab
+  && findChatBySession(withRestored, 'session-one')?.id === 'ai-1'
+  && findChatBySession(withRestored, 'missing') === undefined,
+  JSON.stringify(withRestored.map(tab => isChatTab(tab) ? [tab.id, tab.sessionId] : tab.path)))
+// The history menu mirrors what DSH's sidebar keeps visible: ordinary, non-blank
+// conversations of the workspace on screen, newest activity first.
+const historyData = {
+  ids: ['newest', 'untitled', 'older', 'other-ws', 'blank', 'child', 'side', 'migrate', 'no-cwd', 'ghost'],
+  byId: {
+    newest: { sessionId: 'newest', title: '修标题', cwd: 'd:/learn/dsh-notebook/', blank: false, running: true, updatedAt: 995000 },
+    untitled: { sessionId: 'untitled', cwd: 'D:/Learn/dsh-notebook', blank: false, updatedAt: 990000 },
+    older: { sessionId: 'older', title: '旧对话', cwd: 'D:/Learn/dsh-notebook', blank: false, updatedAt: 700000 },
+    'other-ws': { sessionId: 'other-ws', displayTitle: '别处', cwd: 'D:/Learn/other', blank: false, updatedAt: 1000000 },
+    blank: { sessionId: 'blank', displayTitle: '空白', cwd: 'D:/Learn/dsh-notebook', blank: true, updatedAt: 1000000 },
+    child: { sessionId: 'child', displayTitle: '子代理', cwd: 'D:/Learn/dsh-notebook', origin: 'subagent', updatedAt: 1000000 },
+    side: { sessionId: 'side', displayTitle: '旁支', cwd: 'D:/Learn/dsh-notebook', origin: 'side', updatedAt: 1000000 },
+    migrate: { sessionId: 'migrate', displayTitle: '迁移', cwd: 'D:/Learn/dsh-notebook', formatStatus: 'migration-required', updatedAt: 1000000 },
+    'no-cwd': { sessionId: 'no-cwd', displayTitle: '无目录', blank: false, updatedAt: 1000000 },
+  },
+}
+const historyRows = chatHistoryOf(historyData, 'D:/Learn/dsh-notebook')
+check('the history menu offers only the workspace\'s ordinary conversations, newest first',
+  historyRows.map(row => row.sessionId).join('|') === 'newest|untitled|older'
+  && historyRows[0]?.title === '修标题' && historyRows[0]?.running === true
+  && historyRows[1]?.title === '未命名' && historyRows[2]?.title === '旧对话'
+  && historyRows[0]?.updatedAt === 995000,
+  JSON.stringify(historyRows))
+check('the history menu honours its row limit',
+  chatHistoryOf(historyData, 'D:/Learn/dsh-notebook', 2).map(row => row.sessionId).join('|') === 'newest|untitled',
+  JSON.stringify(chatHistoryOf(historyData, 'D:/Learn/dsh-notebook', 2)))
+// Live titles mirror DSH's sidebar: a blank Session is the New Session row (untitled
+// here), a non-blank untitled one says 未命名, and a generated title wins.
+const titleTable = chatSessionTitlesOf(historyData, '未命名')
+check('live Session titles follow DSH: blank excluded, title when generated, untitled otherwise',
+  titleTable.newest === '修标题' && titleTable.older === '旧对话' && titleTable.untitled === '未命名'
+  && titleTable.blank === undefined && titleTable.child === undefined && titleTable.side === undefined,
+  JSON.stringify(titleTable))
+// Only one fresh new-session tab is kept. A tab with a live title (or a restored one)
+// is not reusable; an untitled chat is, including one still starting. A failed tab is
+// not reused so the next click retries.
+const titledChat = applyChatTitles(attachedChat, { 'session-one': '真实标题' })
+check('a live title renames its chat tab and takes it out of the new-session slot',
+  findChat(titledChat, 'ai-1')?.title === '真实标题'
+  && findNewSessionTab(attachedChat)?.id === 'ai-1'
+  && findNewSessionTab(titledChat)?.id === 'ai-2'
+  && findNewSessionTab([restoredTab]) === undefined
+  && findNewSessionTab([findChat(failedChat, 'ai-2')]) === undefined
+  && findNewSessionTab([]) === undefined,
+  JSON.stringify([titledChat.map(tab => isChatTab(tab) ? [tab.id, tab.title] : tab.path), findNewSessionTab(titledChat)?.id]))
+check('applying the same titles changes nothing, so the list identity survives',
+  applyChatTitles(titledChat, { 'session-one': '真实标题' }) === titledChat
+  && applyChatTitles(titledChat, { 'session-one': '新标题' }) !== titledChat,
+  '')
+check('an untitled non-blank Session is named 未命名 until its title arrives',
+  findChat(applyChatTitles(attachedChat, { 'session-one': '未命名' }), 'ai-1')?.title === '未命名',
+  '')
+check('the editor switches to an open new-session tab and follows live Session titles',
+  source.includes('const existingNew = findNewSessionTab(before)')
+  && source.includes('applyChatTitles(current, chatTitles)'),
+  'the new-session reuse rule is not wired into the editor')
+check('workspace paths compare across slash direction, case and a trailing separator',
+  (() => {
+    const bs = String.fromCharCode(92)
+    return sameWorkspacePath('D:' + bs + 'Learn' + bs + 'dsh-notebook', 'd:/learn/dsh-notebook/')
+      && !sameWorkspacePath('D:/Learn/dsh-notebook', 'D:/Learn/other')
+  })(), '')
+check('history rows say how long ago the conversation was active',
+  chatRelativeTime(990000, 1000000, key => key) === 'timeJustNow'
+  && chatRelativeTime(1000000 - 5 * 60000, 1000000, key => key) === 'timeMinutesAgo'
+  && chatRelativeTime(1000000 - 3 * 3600000, 1000000, key => key) === 'timeHoursAgo'
+  && chatRelativeTime(1000000 - 2 * 86400000, 1000000, key => key) === 'timeDaysAgo',
+  [chatRelativeTime(990000, 1000000, key => key), chatRelativeTime(1000000 - 5 * 60000, 1000000, key => key)].join('|'))
 const typed = patchFile(opened, '笔记/素材.md', { draft: '改了', dirty: true })
 check('a keystroke is recorded on that tab alone',
   typed[1]?.draft === '改了' && typed[1]?.dirty === true && typed[0]?.draft === '' && typed[0]?.dirty === false,
@@ -732,51 +887,81 @@ check('patching another tab does not touch the ones beside it',
 check('patching a path that is not open is a no-op',
   patchFile(opened, '没有', { dirty: true }) === opened && closeFile(opened, '没有') === opened, '')
 check('closing the drawn tab moves to the one on its right',
-  nextActive(opened, '笔记/素材.md', '笔记/素材.md') === 'README.md',
-  String(nextActive(opened, '笔记/素材.md', '笔记/素材.md')))
+  nextActive(opened, fileKey('笔记/素材.md'), fileKey('笔记/素材.md')) === fileKey('README.md'),
+  String(nextActive(opened, fileKey('笔记/素材.md'), fileKey('笔记/素材.md'))))
 check('closing the last tab falls back to the left',
-  nextActive(opened, 'README.md', 'README.md') === '笔记/素材.md', '')
+  nextActive(opened, fileKey('README.md'), fileKey('README.md')) === fileKey('笔记/素材.md'), '')
 check('closing a tab that is not drawn keeps the drawn one',
-  nextActive(opened, '第一章', 'README.md') === 'README.md', '')
-check('closing the only tab empties the editor', nextActive(opened, '第一章', '第一章') === '笔记/素材.md'
-  && nextActive([opened[0]], '第一章', '第一章') === undefined, '')
+  nextActive(opened, fileKey('第一章'), fileKey('README.md')) === fileKey('README.md'), '')
+check('closing the only tab empties the editor', nextActive(opened, fileKey('第一章'), fileKey('第一章')) === fileKey('笔记/素材.md')
+  && nextActive([opened[0]], fileKey('第一章'), fileKey('第一章')) === undefined, '')
+check('closing a drawn AI tab moves through the same neighbour rule',
+  nextActive(secondChat.tabs, chatKey('ai-2'), chatKey('ai-2')) === chatKey('ai-1')
+  && nextActive(secondChat.tabs, chatKey('ai-1'), fileKey('第一章')) === fileKey('第一章'),
+  String(nextActive(secondChat.tabs, chatKey('ai-2'), chatKey('ai-2'))))
+check('removeTab closes a conversation by its key without touching files',
+  closeTab(secondChat.tabs, chatKey('ai-1')).map(tabKey).join('|')
+  === [fileKey('第一章'), fileKey('笔记/素材.md'), fileKey('README.md'), chatKey('ai-2')].join('|'),
+  closeTab(secondChat.tabs, chatKey('ai-1')).map(tabKey).join('|'))
+check('closing a chat that is not drawn leaves the drawn file alone',
+  closeTab(secondChat.tabs, chatKey('ai-1')).length === secondChat.tabs.length - 1
+  && closeTab(secondChat.tabs, 'missing') === secondChat.tabs, '')
 check('closing removes exactly one tab',
   closeFile(opened, '笔记/素材.md').map(file => file.path).join('|') === '第一章|README.md',
   closeFile(opened, '笔记/素材.md').map(file => file.path).join('|'))
 // "Close all" is a flush followed by one close. The refusal is the whole reason the
-// plan is a decision rather than `files.map`: a page whose write failed must stay, or
-// its sentence would exist only in the error banner.
+// plan is a decision rather than `map`: a file whose write failed must stay, or its
+// sentence would exist only in the error banner. Conversations have no buffer to
+// flush, so they close even when a file write is refused.
+const openedKeys = opened.map(tabKey).join('|')
 check('closing all closes every tab the flush could write',
   (() => {
-    const plan = planCloseAll(opened, new Set(), '笔记/素材.md')
-    return plan.close.join('|') === '第一章|笔记/素材.md|README.md' && plan.active === undefined
-  })(), JSON.stringify(planCloseAll(opened, new Set(), '笔记/素材.md')))
+    const plan = planCloseAll(opened, new Set(), fileKey('笔记/素材.md'))
+    return plan.close.join('|') === openedKeys && plan.active === undefined
+  })(), JSON.stringify(planCloseAll(opened, new Set(), fileKey('笔记/素材.md'))))
 check('a refused write keeps its page open',
   (() => {
-    const plan = planCloseAll(opened, new Set(['笔记/素材.md']), '笔记/素材.md')
-    return plan.close.join('|') === '第一章|README.md' && plan.active === '笔记/素材.md'
-  })(), JSON.stringify(planCloseAll(opened, new Set(['笔记/素材.md']), '笔记/素材.md')))
+    const plan = planCloseAll(opened, new Set(['笔记/素材.md']), fileKey('笔记/素材.md'))
+    return plan.close.join('|') === [fileKey('第一章'), fileKey('README.md')].join('|')
+      && plan.active === fileKey('笔记/素材.md')
+  })(), JSON.stringify(planCloseAll(opened, new Set(['笔记/素材.md']), fileKey('笔记/素材.md'))))
 check('closing all lands on the drawn page when it is the one that stayed',
-  planCloseAll(opened, new Set(['README.md']), 'README.md').active === 'README.md', '')
+  planCloseAll(opened, new Set(['README.md']), fileKey('README.md')).active === fileKey('README.md'), '')
 check('closing all lands on the page that could not be written',
   // The drawn tab went; the only survivor is the refused one, and that is where the
   // error banner's file should be on screen.
   (() => {
-    const plan = planCloseAll(opened, new Set(['README.md']), '第一章')
-    return plan.close.join('|') === '第一章|笔记/素材.md' && plan.active === 'README.md'
-  })(), JSON.stringify(planCloseAll(opened, new Set(['README.md']), '第一章')))
+    const plan = planCloseAll(opened, new Set(['README.md']), fileKey('第一章'))
+    return plan.close.join('|') === [fileKey('第一章'), fileKey('笔记/素材.md')].join('|')
+      && plan.active === fileKey('README.md')
+  })(), JSON.stringify(planCloseAll(opened, new Set(['README.md']), fileKey('第一章'))))
 check('a tab opened while the writes were in flight is not closed, and keeps the page',
   // `active` may name a tab that was not in the snapshot; the plan leaves it alone.
   (() => {
-    const plan = planCloseAll(opened, new Set(), '新章')
-    return plan.close.join('|') === '第一章|笔记/素材.md|README.md' && plan.active === '新章'
-  })(), JSON.stringify(planCloseAll(opened, new Set(), '新章')))
+    const plan = planCloseAll(opened, new Set(), fileKey('新章'))
+    return plan.close.join('|') === openedKeys && plan.active === fileKey('新章')
+  })(), JSON.stringify(planCloseAll(opened, new Set(), fileKey('新章'))))
+check('closing all closes AI tabs even while a refused file stays open',
+  // If the drawn chat closes and a file survives, the editor lands on that file so
+  // the error banner's subject is on screen; both chats are still in `close`.
+  (() => {
+    const plan = planCloseAll(attachedChat, new Set(['笔记/素材.md']), chatKey('ai-1'))
+    const closes = new Set(plan.close)
+    return closes.has(chatKey('ai-1')) && closes.has(chatKey('ai-2'))
+      && closes.has(fileKey('第一章')) && closes.has(fileKey('README.md'))
+      && !closes.has(fileKey('笔记/素材.md')) && plan.active === fileKey('笔记/素材.md')
+  })(), JSON.stringify(planCloseAll(attachedChat, new Set(['笔记/素材.md']), chatKey('ai-1'))))
+check('closing all with conversations and no refusal empties the strip',
+  (() => {
+    const plan = planCloseAll(attachedChat, new Set(), fileKey('第一章'))
+    return plan.close.length === attachedChat.length && plan.active === undefined
+  })(), JSON.stringify(planCloseAll(attachedChat, new Set(), fileKey('第一章'))))
 
 // The strip draws each tab from the file name it stands for, through the same
 // `TreeIcon` the tree uses — so a `.md` chapter looks the same in both lists.
 const strip = TabStrip({
-  files: [opened[0], { ...opened[1], dirty: true }],
-  active: '第一章',
+  tabs: [opened[0], { ...opened[1], dirty: true }, chatOne],
+  active: fileKey('第一章'),
   t: key => key,
   onChoose: () => {},
   onClose: () => {},
@@ -784,9 +969,10 @@ const strip = TabStrip({
 })
 const tabs = []
 walk(strip, (element) => { if (element.props?.role === 'tab') tabs.push(element) })
-check('the strip draws one tab per open file', tabs.length === 2, String(tabs.length))
+check('the strip draws one tab per open file or conversation', tabs.length === 3, String(tabs.length))
 check('a tab carries the file name and its own path',
-  tabs[0]?.props?.title === '第一章' && tabs[1]?.props?.['data-tab-path'] === '笔记/素材.md',
+  tabs[0]?.props?.title === '第一章' && tabs[1]?.props?.['data-tab-path'] === '笔记/素材.md'
+  && tabs[0]?.props?.['data-tab-kind'] === 'file' && tabs[0]?.props?.['data-tab-key'] === fileKey('第一章'),
   JSON.stringify(tabs.map(tab => tab.props?.title)))
 check('only the drawn tab is selected, and it is the strip\'s one tab stop',
   tabs[0]?.props?.['aria-selected'] === 'true' && tabs[0]?.props?.tabIndex === 0
@@ -807,9 +993,39 @@ check('a tab asks for a smaller edge than a tree row',
   `${String(tabIconName?.props?.size)}/${String(exports.TREE_ICON_SIZE)}`)
 check('every tab has a close control',
   tabs.every(tab => findIn(tab, element => element.type === 'button') !== undefined), '')
+check('a fresh AI tab shows DSH\'s new-session title, its own glyph and a chat close control',
+  tabs[2]?.props?.['data-tab-kind'] === 'chat' && tabs[2]?.props?.['data-tab-key'] === chatKey('ai-1')
+  && tabs[2]?.props?.title === 'newSession' && tabs[2]?.props?.['data-chat-state'] === 'loading'
+  && tabDisplayName(strip.props.tabs, chatOne, key => key) === 'newSession'
+  && findIn(tabs[2], element => String(element.props?.className ?? '') === 'dsh-notebook-tabName')?.props?.children === 'newSession'
+  && findIn(tabs[2], element => element.type === ChatTabIcon) !== undefined
+  && findIn(tabs[2], element => element.type === 'button'
+    && String(element.props?.className ?? '').includes('tabClose'))?.props?.title === 'closeChat'
+  && findIn(tabs[2], element => element.type === 'button'
+    && String(element.props?.className ?? '').includes('tabClose'))?.props?.['aria-label'] === 'closeChat 1',
+  JSON.stringify(tabs[2]?.props))
+check('a failed AI tab carries the error state and its error dot',
+  (() => {
+    const failed = TabStrip({
+      tabs: [chatOne, findChat(failedChat, 'ai-2')],
+      active: chatKey('ai-2'),
+      t: key => key,
+      onChoose: () => {},
+      onClose: () => {},
+    })
+    const failedTab = findIn(failed, element => element.props?.role === 'tab' && element.props?.['data-tab-key'] === chatKey('ai-2'))
+    return failedTab?.props?.['data-chat-state'] === 'error'
+      && findIn(failedTab, element => String(element.props?.className ?? '') === 'dsh-notebook-tabDot'
+        && element.props?.['data-tone'] === 'error') !== undefined
+  })(), 'a failed conversation has no mark in the strip')
+check('a file tab keeps the file close label and its tree artwork',
+  findIn(tabs[0], element => element.type === 'button'
+    && String(element.props?.className ?? '').includes('tabClose'))?.props?.title === 'closeFile'
+  && findIn(tabs[0], element => element.type === TreeRowIcon) !== undefined,
+  '')
 const tabList = findIn(strip, element => element.props?.role === 'tablist')
 check('the strip is a tablist with a name',
-  tabList !== undefined && tabList.props['aria-label'] === 'openFiles'
+  tabList !== undefined && tabList.props['aria-label'] === 'openTabs'
   && tabList.props['aria-orientation'] === 'horizontal', String(tabList?.props?.role))
 check('the keyboard reaches the strip and can close a tab',
   /ArrowRight/.test(source) && /ArrowLeft/.test(source) && /=== ["']Delete["']/.test(source)
@@ -843,8 +1059,8 @@ check('an unsaved tab shows its dot only when it is not the drawn one',
   // drawn (dot drawn); a dirty drawn tab must not also get one.
   findIn(tabs[1], element => String(element.props?.className ?? '') === 'dsh-notebook-tabDot') !== undefined
   && findIn(TabStrip({
-    files: [{ ...opened[0], dirty: true }],
-    active: '第一章',
+    tabs: [{ ...opened[0], dirty: true }],
+    active: fileKey('第一章'),
     t: key => key,
     onChoose: () => {},
     onClose: () => {},
@@ -870,20 +1086,39 @@ check('the editor head holds the toolbar above the tabs',
     const strip = children.findIndex(child => child?.type === TabStrip)
     return typebar >= 0 && strip === typebar + 1
   })(), 'the tab strip is not under the toolbar')
-check('the conversation switch ends the editor header, just after close-all',
+check('the new-chat icon ends the editor toolbar, after close-all and the history menu',
   (() => {
     const toolbar = findIn(column, element => String(element.props?.className ?? '') === 'dsh-notebook-toolbar')
     if (toolbar === undefined) return false
     const children = [toolbar.props?.children].flat().filter(child => child !== null && child !== undefined)
-    // Last two children, after the pickers: the two panel-wide controls, with the
-    // switch at the very edge — closing the files is not a document control either,
-    // but it is nearer the documents than the column switch is.
-    return children.at(-2)?.props?.attrs?.['data-action'] === 'close-all'
-      && children.at(-1)?.props?.attrs?.['data-action'] === 'toggle-chat'
-      && children.length === 3
-      && String(children[0]?.props?.className ?? '').includes('typebar')
-  })(), 'the two switches are not the end of the editor toolbar')
-check('close-all is disabled with no file open, rather than hidden',
+    // After the pickers: close-all, the history anchor and the conversation icon
+    // at the very edge. The conversation icon opens a tab, so it is a plain button,
+    // never an aria-pressed switch.
+    return String(children[0]?.props?.className ?? '').includes('typebar')
+      && children.at(-3)?.props?.attrs?.['data-action'] === 'close-all'
+      && String(children.at(-2)?.props?.className ?? '') === 'dsh-notebook-historyAnchor'
+      && children.at(-1)?.props?.attrs?.['data-action'] === 'new-chat'
+      && children.at(-1)?.props?.attrs?.['aria-label'] === 'newChat'
+      && children.at(-1)?.props?.title === 'newChat'
+      && children.at(-1)?.props?.attrs?.['aria-pressed'] === undefined
+      && children.length === 4
+  })(), 'the history and new-chat controls are not the end of the editor toolbar')
+check('the history icon opens a named popover and is not a pressed switch',
+  (() => {
+    const toolbar = findIn(column, element => String(element.props?.className ?? '') === 'dsh-notebook-toolbar')
+    if (toolbar === undefined) return false
+    const children = [toolbar.props?.children].flat().filter(child => child !== null && child !== undefined)
+    const anchor = children.find(child => String(child?.props?.className ?? '') === 'dsh-notebook-historyAnchor')
+    const button = anchor?.props?.children
+    return button?.props?.attrs?.['data-action'] === 'chat-history'
+      && button?.props?.attrs?.['aria-haspopup'] === 'dialog'
+      && button?.props?.attrs?.['aria-expanded'] === 'false'
+      && button?.props?.attrs?.['aria-label'] === 'chatHistory'
+      && button?.props?.title === 'chatHistory'
+      && button?.props?.attrs?.['aria-pressed'] === undefined
+      && findIn(button, element => element.type === HistoryTabIcon) !== undefined
+  })(), 'the history icon is missing or mislabelled')
+check('close-all is disabled with no tab open, rather than hidden',
   (() => {
     const toolbar = findIn(column, element => String(element.props?.className ?? '') === 'dsh-notebook-toolbar')
     const buttons = toolbar?.props?.children?.flat?.() ?? []
@@ -899,15 +1134,14 @@ check('close-all is in the toolbar even when the shell has no conversation seat'
       side: DEFAULT_LAYOUT.side,
       onSideResize: () => {},
       canChat: false,
-      chatVisible: false,
-      onToggleChat: () => {},
+      ...chatHarness,
       prefs: { font: 'system', size: 15, paper: 'plain' },
       onPrefsChange: () => {},
     })
     const button = findIn(bare, element => element.props?.attrs?.['data-action'] === 'close-all')
-    // Closing the files is not a feature of the conversation column: it stays when
-    // the shell hands the page no chat seat at all.
-    return button !== undefined && findIn(bare, element => element.props?.attrs?.['data-action'] === 'toggle-chat') === undefined
+    // Closing tabs is not a feature of the conversation: it stays when the shell
+    // hands the page no chat seat at all.
+    return button !== undefined && findIn(bare, element => element.props?.attrs?.['data-action'] === 'new-chat') === undefined
   })(), 'the close-all control depends on the chat seat')
 check('close-all is not in the directory column',
   (() => {
@@ -925,10 +1159,10 @@ check('close-all writes every dirty tab before it closes any',
   // and only a refused path is left in `refused` for the pure plan to keep. Asserted
   // on the emitted code, so a formatter collapsing the loop body cannot hide it.
   (() => {
-    const flush = source.indexOf('refused.add(file.path)')
-    const close = source.indexOf('leaving.has(file.path)')
+    const flush = source.indexOf('refused.add(tab.path)')
+    const close = source.indexOf('leaving.has(tabKey(tab))')
     return flush >= 0 && close > flush
-      && source.includes('new Set(planCloseAll(files, refused, active).close)')
+      && source.includes('new Set(planCloseAll(tabs, refused, active).close)')
   })(), 'the flush and the close are not in that order')
 
 // --- the tree's right-click menu -------------------------------------------------------
@@ -1014,8 +1248,7 @@ const gestureColumn = (canChat) => NotebookTab({
   side: DEFAULT_LAYOUT.side,
   onSideResize: () => {},
   canChat,
-  chatVisible: false,
-  onToggleChat: () => {},
+  ...chatHarness,
   prefs: { font: 'system', size: 15, paper: 'plain' },
   onPrefsChange: () => {},
 })
@@ -1181,10 +1414,10 @@ check('the toolbar has a fixed height, so a narrow column cannot move the header
   // relative to the directory column's; a fixed height scrolls instead.
   /\.dsh-notebook-toolbar\{[^}]*height:44px/.test(css)
   && !/\.dsh-notebook-toolbar\{[^}]*min-height/.test(css), '')
-check('the toolbar pins the conversation switch and scrolls only the pickers',
-  // The band itself must not scroll: the one control on it that is not about the
-  // document would otherwise be the thing that scrolls out of sight in a narrow
-  // column. The pickers get their own scrolling strip between the two edges.
+check('the toolbar pins the new-chat icon and scrolls only the pickers',
+  // The band itself must not scroll: the one control on it that opens a tab would
+  // otherwise be the thing that scrolls out of sight in a narrow column. The
+  // pickers get their own scrolling strip between the two edges.
   /\.dsh-notebook-toolbar\{[^}]*overflow:hidden/.test(css)
   && /\.dsh-notebook-toolbar > \.dsh-notebook-typebar\{[^}]*overflow-x:auto/.test(css)
   && /\.dsh-notebook-toolbar > button\.dsh-notebook-btn\{[^}]*flex:none/.test(css), '')
@@ -1192,6 +1425,17 @@ check('a narrow toolbar scrolls its pickers instead of wrapping onto a clipped l
   // The band is a fixed 44px with `overflow:hidden`, so a wrapped second line of
   // pickers would simply be cut off — silently, and only in narrow columns.
   /\.dsh-notebook-toolbar > \.dsh-notebook-typebar\{[^}]*flex-wrap:nowrap/.test(css), '')
+check('the AI conversation is a full-width editor tab, not a third column',
+  // The final layout is exactly two columns: directory + editor. The old
+  // conversation column's width token and hide rule must be gone, and the chat
+  // tab must fill the editor page while its inactive siblings stay mounted hidden.
+  !css.includes('--ns-chat') && !css.includes('data-talking')
+  && !/\.dsh-notebook-chat\{[^}]*;width:/.test(css)
+  && /\.dsh-notebook-chatTab\{[^}]*flex:1[^}]*min-width:0/.test(css)
+  && /\.dsh-notebook-chatTab\[hidden\]\{[^}]*display:none/.test(css)
+  && /\.dsh-notebook-chat\{[^}]*flex:1[^}]*min-width:0/.test(css)
+  && /\.dsh-notebook-body\{[^}]*display:flex/.test(css),
+  'the conversation column styles survived the move')
 check('the page carries no frame of its own',
   // The manuscript used to be a bordered, rounded card inside the panel — three
   // nested rectangles where the writing surface should be one.
@@ -1746,9 +1990,16 @@ check('both dictionaries carry the same keys',
 check('the action labels are present',
   ['newDir', 'newFile', 'refresh', 'reveal', 'rename', 'delete', 'renameEntry', 'deleteEntry', 'writing', 'source']
     .every(key => typeof zhDict[key] === 'string'), '')
-check('the close-all control is named in both dictionaries',
-  zhDict.closeAll === '关闭所有文件' && DICTS.en.closeAll === 'Close all files',
+check('the close-all control is named for all tabs in both dictionaries',
+  zhDict.closeAll === '关闭所有标签' && DICTS.en.closeAll === 'Close all tabs',
   `${String(zhDict.closeAll)}/${String(DICTS.en.closeAll)}`)
+const chatKeys = ['newChat', 'aiChat', 'newSession', 'untitledSession', 'closeChat', 'startingChat', 'chatNoWorkspace', 'openTabs',
+  'chatHistory', 'chatHistoryEmpty', 'chatOpened', 'chatRunning', 'timeJustNow', 'timeMinutesAgo', 'timeHoursAgo', 'timeDaysAgo']
+check('the new-chat icon, AI tab names, chat close control and history menu are localized',
+  chatKeys.every(key => typeof zhDict[key] === 'string' && typeof DICTS.en[key] === 'string'),
+  chatKeys.filter(key => typeof zhDict[key] !== 'string' || typeof DICTS.en[key] !== 'string').join(','))
+check('the history menu\'s relative-time strings carry their count placeholder',
+  ['timeMinutesAgo', 'timeHoursAgo', 'timeDaysAgo'].every(key => zhDict[key].includes('{count}') && DICTS.en[key].includes('{count}')), '')
 check('the close-all glyph is a circled ×, not the bare cross a tab carries',
   // Lucide's `circle-x`: the ring is what says "all of them", and the plain × is
   // already the mark a single tab's close control carries.

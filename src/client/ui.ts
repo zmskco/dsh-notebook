@@ -39,14 +39,16 @@ const CSS = `
 .dsh-notebook-grip::after{content:'';position:absolute;left:0;right:0;top:43px;height:1px;background:var(--dsw-alias-border-l1);pointer-events:none}
 .dsh-notebook-grip:hover,.dsh-notebook-grip:focus-visible,.dsh-notebook-grip[data-active="true"]{background:var(--dsw-alias-border-l2);outline:none}
 body.dsh-notebook-grabbing{user-select:none;cursor:col-resize}
-.dsh-notebook-chat{width:var(--ns-chat,400px);flex:0 1 auto;min-width:220px;min-height:0;display:flex;flex-direction:column;border-left:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base)}
+/* The page's Session binder has no visual surface: it exists so the HTTP layer
+   keeps the main Session's workspace even while every AI tab is closed. */
+.dsh-notebook-binder{display:none}
+/* One AI conversation tab fills the editor page the same way a document does.
+   Inactive conversations stay mounted under [hidden] so their drafts and scroll
+   positions survive a visit to a file or another chat. */
+.dsh-notebook-chatTab{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
+.dsh-notebook-chatTab[hidden]{display:none}
+.dsh-notebook-chat{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base)}
 .dsh-notebook-chatBody{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
-/* Hiding the conversation column is a paint decision, never a mount decision: the
-   embedded conversation is the only thing on the page holding a Session seat
-   (bindSession runs in its render), so unmounting it would make every request
-   arrive without session= and be answered from the deployment fallback root
-   instead of the workspace the operator opened. */
-.dsh-notebook-body[data-talking="off"] .dsh-notebook-chat{display:none}
 /* The panel's one title row.
    Both columns open with a band of the same height whose bottom rule is at the same
    offset, so the directory heading and the editor's toolbar read as one line across
@@ -217,7 +219,7 @@ button.dsh-notebook-btn[data-busy="true"] svg{animation:dsh-notebook-spin .9s li
    being used, and the strip is where the eye goes to change file. Only the page
    below it scrolls, which is also what lets several files stay open without the
    strip drifting away. */
-.dsh-notebook-editorHead{flex:none;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base)}
+.dsh-notebook-editorHead{position:relative;flex:none;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base)}
 /* The toolbar is exactly the directory heading's height, on purpose: the two
    columns' rules then land on one unbroken line across the panel (the grips fill
    their own 6px of that line). A fixed height — not a minimum — is what keeps that
@@ -232,6 +234,21 @@ button.dsh-notebook-btn[data-busy="true"] svg{animation:dsh-notebook-spin .9s li
 .dsh-notebook-toolbar > .dsh-notebook-typebar{flex:1 1 auto;min-width:0;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:2px 0}
 .dsh-notebook-toolbar > .dsh-notebook-typebar::-webkit-scrollbar{height:0}
 .dsh-notebook-toolbar > button.dsh-notebook-btn{flex:none}
+.dsh-notebook-toolbar > .dsh-notebook-historyAnchor{flex:none}
+.dsh-notebook-historyAnchor{display:inline-flex;align-items:center}
+/* The history popover hangs below the toolbar, over the tab strip and page. It
+   is a child of the editor head rather than of the toolbar so the toolbar's
+   overflow:hidden cannot clip it. Rows wrap nothing: a long title truncates and
+   keeps its full text in the button's title, and the list scrolls vertically. */
+.dsh-notebook-history{position:absolute;top:44px;right:12px;z-index:40;width:300px;max-width:calc(100% - 24px);box-sizing:border-box;display:flex;flex-direction:column;gap:4px;padding:8px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 8px 24px rgba(0,0,0,.18)}
+.dsh-notebook-historyTitle{flex:none;padding:2px 4px 4px;font-size:11.5px;font-weight:600;color:var(--dsw-alias-label-secondary)}
+.dsh-notebook-historyEmpty{flex:none;padding:8px 4px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.dsh-notebook-historyList{display:flex;flex-direction:column;gap:2px;max-height:320px;overflow-y:auto;overflow-x:hidden}
+button.dsh-notebook-historyItem{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;min-width:0;box-sizing:border-box;padding:6px 8px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:left;cursor:pointer}
+button.dsh-notebook-historyItem:hover,button.dsh-notebook-historyItem:focus-visible{background:var(--dsw-alias-bg-layer-2);outline:none}
+.dsh-notebook-historyItemTitle{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
+.dsh-notebook-historyItemMeta{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--dsw-alias-label-secondary)}
+.dsh-notebook-historyItem[data-chat-opened="true"] .dsh-notebook-historyItemTitle{color:var(--dsw-alias-brand-primary)}
 .dsh-notebook-mainError{padding:8px 14px 0;flex:none}
 /* The tab band.
    It is the only tinted strip in the panel, and that tint is the whole trick: the
@@ -271,6 +288,12 @@ button.dsh-notebook-btn[data-busy="true"] svg{animation:dsh-notebook-spin .9s li
    未保存 already describes the file on screen, and two marks for one fact in one
    band read as two problems. */
 .dsh-notebook-tabDot{flex:none;width:6px;height:6px;border-radius:999px;background:var(--dsw-alias-state-warn-primary)}
+/* A conversation that could not start carries its own error-coloured dot, and a
+   conversation still being created turns the bubble in the tab's icon slot until
+   the Session lands. Both are attributes on the tab, so the strip needs no
+   second state component for the transient cases. */
+.dsh-notebook-tabDot[data-tone="error"]{background:var(--dsw-alias-state-error-primary)}
+.dsh-notebook-tab[data-chat-state="loading"] svg{animation:dsh-notebook-spin 1s linear infinite}
 /* The close control appears on the drawn tab and on hover: a row of ×'s beside
    every name competes with the names, which is what the strip is for. */
 .dsh-notebook-tabClose{flex:none;width:18px;height:18px;padding:0;border:0;border-radius:4px;background:transparent;color:inherit;opacity:0;font:inherit;font-size:14px;line-height:1;cursor:pointer}

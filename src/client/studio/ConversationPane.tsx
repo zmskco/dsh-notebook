@@ -1,5 +1,5 @@
 /**
- * The conversation pane: DSH's own chat, embedded beside the manuscript.
+ * The conversation pane: DSH's own chat, embedded in an editor tab.
  *
  * This is deliberately **not** a second chat implementation. The pane renders
  * the same `conversation.content` factory the main Conversation panel renders,
@@ -27,6 +27,16 @@
  * what gets registered into that child, and it therefore receives the session
  * seats. The shipped `ConversationPanel` declares `main.conversation` with
  * `scope: 'session-maybe'` for the same reason.
+ *
+ * ## Two roles, one registration
+ *
+ * `bindingOnly` marks the page's always-mounted instance: it binds the main
+ * Session for the notebook's HTTP calls and renders no UI. That binding must
+ * not live in a conversation tab, because closing every AI tab would otherwise
+ * unbind the Session and send the directory and editor requests at the fallback
+ * root. The other instances are the AI tabs themselves; each sits under its own
+ * retained `SessionProvider`, so its `sessionId` is that tab's Session and it
+ * never touches the page-wide binding.
  */
 import * as React from 'react'
 import { useEffect } from 'react'
@@ -86,6 +96,13 @@ export interface ConversationPaneProps {
    * a handler in current DSH even when the Hero never opens.
    */
   onWorkspaceSelected?: WorkspaceSelectedHandler
+  /**
+   * Render nothing and only bind the Session this instance inherits from the page.
+   *
+   * The page keeps one of these mounted for its whole lifetime. An AI tab leaves
+   * it off and renders the conversation body under its own SessionProvider.
+   */
+  bindingOnly?: boolean
 }
 
 /** The phase the factory expects, and whether the centered hero shows. */
@@ -136,10 +153,10 @@ export const CHAT_SLOT = 'notebook.chat'
  * @param props - the seats this registration was handed.
  * @returns the embedded conversation, or a short note when the shell cannot host it.
  */
-export function ConversationPane(props: ConversationPaneProps): React.ReactElement {
+export function ConversationPane(props: ConversationPaneProps): React.ReactElement | null {
   const {
     renderFactorySlot, sessionId, useSession, useConversation, useSessions, t, projectId,
-    onWorkspaceSelected = () => Promise.resolve(),
+    onWorkspaceSelected = () => Promise.resolve(), bindingOnly = false,
   } = props
   const session = useSession?.(value => value)
   const conversation = useConversation?.(value => value)
@@ -148,17 +165,15 @@ export function ConversationPane(props: ConversationPaneProps): React.ReactEleme
   )
   const shell = conversationShell({ sessionId, session, conversation, summaryBlank })
 
-  // Tell the panel's HTTP layer which Session it is serving. The Host resolves
-  // the story root from that Session's workspace, so every request without it
-  // would be answered from the deployment fallback instead of the workspace the
-  // operator opened. Bound during render rather than in an effect: this pane is
-  // rendered inside the studio page, and rendering the tree completes before any
-  // effect runs, so the page's first `state` read already carries the Session.
-  //
-  // This is also why the page keeps the pane mounted while the column is hidden
-  // (`[data-talking="off"]` hides it with CSS): unmounting it would unbind the
-  // Session and re-point every request at the fallback root.
-  bindSession(sessionId)
+  // The binder instance tells the panel's HTTP layer which Session the page is
+  // serving. The Host resolves the workspace root from it, so every request
+  // without it would be answered from the deployment fallback instead of the
+  // directory the operator opened. Bound during render rather than in an effect:
+  // the page's first `state` read happens after this tree renders, so it already
+  // carries the Session. Conversation tabs are under their own explicit
+  // SessionProvider and deliberately never call this — a tab's Session is not the
+  // page's Session.
+  if (bindingOnly) bindSession(sessionId)
 
   /**
    * Put the Session this page serves to work **in the story the page shows**.
@@ -178,14 +193,18 @@ export function ConversationPane(props: ConversationPaneProps): React.ReactEleme
    * next change retries.
    */
   useEffect(() => {
-    if (projectId === undefined) return
+    if (!bindingOnly || projectId === undefined) return
     void api.focus(projectId).catch(() => undefined)
-  }, [projectId, sessionId])
+  }, [bindingOnly, projectId, sessionId])
+
+  // The binder exists for its two assignments above and draws nothing. Holding
+  // the Session is its whole job; the editor draws the AI tabs.
+  if (bindingOnly) return null
 
   // No header. The embedded content brings its own transcript, composer and
   // session title, so a title bar here would only repeat what the conversation
   // already says while spending the vertical room the transcript wants — and the
-  // region's name is on its toggle in the tab row.
+  // region's name is on its tab in the strip.
   const body = renderFactorySlot === undefined
     ? React.createElement('div', { className: 'dsh-notebook-empty' }, t?.('chatNoHost') ?? 'chatNoHost')
     : React.createElement('div', { className: 'dsh-notebook-chatBody', 'data-chat': 'conversation' },

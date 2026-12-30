@@ -1,33 +1,21 @@
 /**
- * Pane layout: how wide the two draggable columns are.
+ * Pane layout: how wide the directory column is.
  *
- * The page draws three regions — the directory column, the manuscript and the
- * conversation — and two boundaries between them. Both boundaries are draggable
- * and neither column has a hide switch any more: the panel is those three
- * regions, so this module is the single place that decides what a drag may do
- * and what survives a reload.
+ * The page draws two regions — the directory column and the editor — with one
+ * draggable boundary between them. The AI conversation is a tab inside the
+ * editor now, so there is no second width and no column visibility flag: this
+ * module is the single place that decides what a drag may do and what survives
+ * a reload.
  *
  * Kept free of React and of `localStorage` so the arithmetic can be called
  * directly by the artifact check: the interesting failure here is not visual, it
- * is a drag that starves the manuscript down to nothing, and that is exactly the
- * kind of thing a browser test would make hard to see.
+ * is a drag that starves the editor down to nothing.
  */
 
-/** The two widths this page stores, and whether the conversation column shows. */
+/** The one width this page stores. */
 export interface PaneLayout {
   /** Directory column width in px. */
   side: number
-  /** Conversation column width in px. */
-  chat: number
-  /**
-   * Whether the conversation column is shown.
-   *
-   * A *toggle*, not a region model: the column is always mounted (it is what
-   * binds the Session for every request the page makes), and this only decides
-   * whether it is painted. The switch for it is the last icon of the editor's
-   * toolbar — the right-hand end of the band that runs across the panel.
-   */
-  talking: boolean
 }
 
 /**
@@ -40,20 +28,17 @@ export interface PaneLayout {
  */
 export const SIDE_MIN = 240
 export const SIDE_MAX = 520
-/** Conversation column bounds. */
-export const CHAT_MIN = 280
-export const CHAT_MAX = 900
 /**
- * What the manuscript column keeps, whatever the drag asks for.
+ * What the editor column keeps, whatever the drag asks for.
  *
- * This is the number that makes a drag safe: without it, dragging the
- * conversation column to its own maximum on a narrow window would quietly
- * squeeze the prose the author is reading down to zero.
+ * This is the number that makes a drag safe: without it, dragging the directory
+ * column to its own maximum on a narrow window would quietly squeeze the file or
+ * conversation the author is reading down to zero.
  */
 export const PROSE_MIN = 360
 
-/** Opening widths. 300 clears the heading's six icons and its name with room to spare. */
-export const DEFAULT_LAYOUT: PaneLayout = { side: 300, chat: 400, talking: true }
+/** Opening width. 300 clears the heading's six icons and its name with room to spare. */
+export const DEFAULT_LAYOUT: PaneLayout = { side: 300 }
 
 /** Storage key, namespaced like the remembered story so it cannot collide. */
 const KEY = 'dsh-notebook:layout'
@@ -71,7 +56,7 @@ export function clampPane(value: number, min: number, max: number): number {
 }
 
 /**
- * How wide a region may become without eating the rest of the row.
+ * How wide the directory column may become without eating the rest of the row.
  * @param total - the measured width of the row, in px.
  * @param reserved - what the row must still hold besides this region.
  * @param min - the floor, returned when `total` is unusable.
@@ -83,33 +68,20 @@ export function paneCeiling(total: number, reserved: number, min: number): numbe
 }
 
 /**
- * Apply a drag.
+ * Apply a directory-column drag.
  *
  * `next` is the width the drag asked for, before any bound: the caller clamps
- * nothing, because only this function knows what the rest of the row needs.
- * Whichever boundary is dragged, the manuscript keeps {@link PROSE_MIN} — that
- * is the whole promise of this function.
+ * nothing, because only this function knows what the rest of the row needs. The
+ * editor always keeps {@link PROSE_MIN}; that is the whole promise of this
+ * function.
  * @param layout - the layout as it stands.
- * @param which - the boundary being dragged: the one before or after the prose.
  * @param next - the wanted width in px, unclamped.
  * @param total - the measured row width; `0` when it could not be measured.
  * @returns the layout to render.
  */
-export function resizePane(
-  layout: PaneLayout,
-  which: 'side' | 'chat',
-  next: number,
-  total: number,
-): PaneLayout {
-  // The dragged column competes with the other one; either way the manuscript
-  // keeps PROSE_MIN, since it is what both boundaries are protecting.
-  const reserved = PROSE_MIN + (which === 'side' ? layout.chat : layout.side)
-  if (which === 'side') {
-    const bound = Math.min(SIDE_MAX, paneCeiling(total, reserved, SIDE_MIN))
-    return { ...layout, side: clampPane(next, SIDE_MIN, bound) }
-  }
-  const bound = Math.min(CHAT_MAX, paneCeiling(total, reserved, CHAT_MIN))
-  return { ...layout, chat: clampPane(next, CHAT_MIN, bound) }
+export function resizePane(layout: PaneLayout, next: number, total: number): PaneLayout {
+  const bound = Math.min(SIDE_MAX, paneCeiling(total, PROSE_MIN, SIDE_MIN))
+  return { ...layout, side: clampPane(next, SIDE_MIN, bound) }
 }
 
 /**
@@ -118,8 +90,8 @@ export function resizePane(
  * Tolerant on purpose: this value can come from an older build, from a
  * hand-edited console, or from another tab mid-upgrade, and none of those may
  * stop the panel from rendering. Anything unusable falls back per field; the
- * `prose` flag a build from before the redesign stored is ignored, because there
- * is no longer a manuscript column to hide.
+ * `chat` and `talking` flags a build from before the tabbed conversation stored
+ * are ignored, because there is no conversation column to size or hide.
  * @param raw - the stored JSON, if any.
  * @returns the layout to start from.
  */
@@ -135,18 +107,7 @@ export function readLayout(raw: string | null | undefined): PaneLayout {
   const value = parsed as Partial<Record<keyof PaneLayout, unknown>>
   return {
     side: typeof value.side === 'number' ? clampPane(value.side, SIDE_MIN, SIDE_MAX) : DEFAULT_LAYOUT.side,
-    chat: typeof value.chat === 'number' ? clampPane(value.chat, CHAT_MIN, CHAT_MAX) : DEFAULT_LAYOUT.chat,
-    talking: typeof value.talking === 'boolean' ? value.talking : DEFAULT_LAYOUT.talking,
   }
-}
-
-/**
- * Show or hide the conversation column.
- * @param layout - the layout as it stands.
- * @returns the layout with the column flipped.
- */
-export function toggleTalking(layout: PaneLayout): PaneLayout {
-  return { ...layout, talking: !layout.talking }
 }
 
 /**

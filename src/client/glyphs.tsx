@@ -176,6 +176,20 @@ export function CloseAllIcon({ size = GLYPH_SIZE }: PlusIconProps): React.ReactE
 }
 
 /**
+ * The history menu: Lucide's `history`, a clock with a rewinding arrow.
+ *
+ * It sits beside the conversation icon at the right end of the toolbar. The
+ * conversation icon starts a fresh AI tab; this one opens the list of earlier
+ * Sessions and restores one of them into an AI tab of its own.
+ */
+export function HistoryIcon({ size = GLYPH_SIZE }: PlusIconProps): React.ReactElement {
+  return React.createElement(Glyph, { size },
+    React.createElement('path', { d: 'M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8' }),
+    React.createElement('path', { d: 'M3 3v5h5' }),
+    React.createElement('path', { d: 'M12 7v5l4 2' }))
+}
+
+/**
  * The two glyphs the right-click menu adds, and the two the heading now carries
  * too: Lucide's `pencil` and `trash-2`.
  *

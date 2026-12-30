@@ -18,6 +18,7 @@ import { registerEntryMenu } from './menu'
 import { setMenuService } from './state/menus'
 import { DICTS, NS, fallbackT, zh } from './strings'
 import type { ClientContext, WorkspaceSelectedHandler } from './dsh'
+import type { ChatSessionHandle } from './state/tabs'
 
 // Re-exported for the artifact check. Directory navigation, the pane arithmetic
 // and the editor model are all pure where it matters, so the bundle check calls
@@ -63,19 +64,39 @@ export { conversationShell, ConversationPane, CHAT_SLOT } from './studio/Convers
 // The tab model: pure, so the artifact check drives the open/close/switch rules
 // directly instead of through a render it cannot drive.
 export {
+  applyChatTitles,
+  attachChatSession,
+  chatKey,
   closeFile,
+  closeTab,
   fileNameOf,
+  fileKey,
+  failChatSession,
+  findChat,
+  findChatBySession,
   findFile,
+  findNewSessionTab,
+  findTab,
+  isChatTab,
+  isFileTab,
   nextActive,
   openFile,
+  openChatTab,
   PAGE_ID,
   patchFile,
   planCloseAll,
   rekeyFile,
   renameEntry,
+  tabKey,
   tabElementId,
 } from './state/tabs'
-export { TabStrip, tabLabel } from './studio/TabStrip'
+export { TabStrip, tabDisplayName, tabLabel } from './studio/TabStrip'
+// The conversation glyph is what an AI tab draws, so the artifact check can
+// assert both kinds of tab use their own artwork without reading CSS.
+export { ChatIcon, HistoryIcon } from './glyphs'
+// The history menu's selection and relative-time rules: pure, so the artifact
+// check drives them directly.
+export { chatHistoryOf, chatRelativeTime, chatSessionTitlesOf, sameWorkspacePath } from './state/chat-history'
 // The tree's right-click menu: the target family, the action set for one captured
 // row, and where a "new" lands. All pure, so the artifact check drives them.
 export { createTargetDir, ENTRY_TARGET, entryActions, MENU_LABEL_KEYS, registerEntryMenu } from './menu'
@@ -108,7 +129,7 @@ export {
   resizePane,
   saveLayout,
   SIDE_MIN,
-  toggleTalking,
+  SIDE_MAX,
 } from './state/layout'
 
 /** Must match the `main` key and the `sidebar.panellist` id, which address each other. */
@@ -162,6 +183,55 @@ export function apply(ctx: ClientContext): void {
     return workspace.openWorkspace(workspaceId, adopt)
   }
 
+  /**
+   * Mint a fresh Session for one AI tab and hand back its retained reference.
+   *
+   * The notebook is its owner: the tab mounts under a SessionProvider pinned to
+   * this reference, and releases it in its unmount cleanup. A new Session is made
+   * for every click on the conversation icon, so two AI tabs never share a
+   * conversation or a composer draft. The Host accepts either a Workspace id or a
+   * directory, never both; the page picks the one it can prove from the loaded
+   * workspace root.
+   */
+  const createChatSession = async (target: { workspaceId?: string, cwd?: string }): Promise<ChatSessionHandle> => {
+    const sessions = ctx.get('sessions')
+    if (sessions === undefined) throw new Error(label(ctx, 'chatNoHost'))
+    const sessionId = await sessions.create(target.workspaceId !== undefined
+      ? { workspaceId: target.workspaceId }
+      : { cwd: target.cwd })
+    const reference = sessions.retain(sessionId, {
+      source: 'notebookChat',
+      facets: { conversation: true },
+    })
+    // The provider opens the conversation asynchronously; a failure is logged
+    // here and also surfaces in the conversation shell's own error state.
+    void reference.ready.catch((error: unknown) => {
+      console.error('notebook: AI chat Session opening failed:', error)
+    })
+    return { sessionId, reference }
+  }
+
+  /**
+   * Retain an existing Session for an AI tab restored from the history menu.
+   *
+   * Restoring does not copy or fork the conversation: the tab is pinned to the
+   * same Session, so the full transcript is there and new messages continue the
+   * same conversation. The tab owns the reference and releases it on unmount,
+   * exactly as a freshly created chat tab does.
+   */
+  const restoreChatSession = async (sessionId: string): Promise<ChatSessionHandle> => {
+    const sessions = ctx.get('sessions')
+    if (sessions === undefined) throw new Error(label(ctx, 'chatNoHost'))
+    const reference = sessions.retain(sessionId, {
+      source: 'notebookChat',
+      facets: { conversation: true },
+    })
+    void reference.ready.catch((error: unknown) => {
+      console.error('notebook: AI chat Session restoring failed:', error)
+    })
+    return { sessionId, reference }
+  }
+
   // The tree's right-click menu. Registered here rather than from the panel because a
   // contribution's lifetime is the plugin's: opening the notebook, closing it and
   // opening it again must not accumulate registrations (a duplicate id fails).
@@ -202,7 +272,7 @@ export function apply(ctx: ClientContext): void {
     name: 'main',
     key: PANEL_ID,
     locale: NS,
-    inject: () => ({ onWorkspaceSelected }),
+    inject: () => ({ onWorkspaceSelected, createChatSession, restoreChatSession }),
     children: { [CHAT_SLOT]: { kind: 'single', scope: 'session-maybe' } },
   }, NotebookPage))
 

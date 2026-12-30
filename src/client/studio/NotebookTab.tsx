@@ -1,14 +1,15 @@
 /**
- * Two of the three columns: the directory column on the left and the notebook
- * on the right of it.
+ * The two columns: the directory column on the left and the notebook on the
+ * right of it.
  *
  * The directory column is the workspace's file browser, headed by the controls
  * that act on it — new folder, new file, rename, delete, refresh, and "open in
  * the file manager". They live here because this is the column they act on.
  *
- * The notebook column reads or edits any text file and saves it. Its header ends
- * with the conversation switch: the last thing on the right of the band that runs
- * across the panel, which is where "what the panel shows" belongs.
+ * The notebook column reads or edits any text file and saves it, and holds the
+ * AI conversations as tabs beside the files. The conversation icon at the right
+ * end of the toolbar opens a fresh AI tab every time it is clicked; closing one
+ * is the same gesture as closing a file tab.
  *
  * The sidebar browses the *workspace*, not one folder: notes, outlines and
  * READMEs live in whatever structure the author grows, so a chapter-only list
@@ -44,9 +45,21 @@ import { ENTRY_TARGET } from '../menu'
 import type { EntryTarget } from '../menu'
 import type { ContextMenuTarget } from '../dsh'
 import {
-  closeFile,
+  applyChatTitles,
+  attachChatSession,
+  chatKey,
+  closeTab as removeTab,
+  failChatSession,
+  fileKey,
+  findChat,
+  findChatBySession,
   findFile,
+  findNewSessionTab,
+  findTab,
+  isChatTab,
+  isFileTab,
   nextActive,
+  openChatTab,
   openFile,
   PAGE_ID,
   patchFile,
@@ -54,8 +67,11 @@ import {
   rekeyFile,
   renameEntry,
   tabElementId,
+  tabKey,
 } from '../state/tabs'
-import type { OpenFile } from '../state/tabs'
+import type { ChatSessionHandle, ChatTab, OpenFile, OpenTab } from '../state/tabs'
+import { chatRelativeTime } from '../state/chat-history'
+import type { ChatHistoryItem } from '../state/chat-history'
 import { TabStrip } from './TabStrip'
 import { SourceEditor } from './SourceEditor'
 import { Wysiwyg } from './Wysiwyg'
@@ -66,7 +82,7 @@ import {
   SIZE_STEPS,
 } from '../state/editor-prefs'
 import type { EditorPrefs, FontId, PaperId } from '../state/editor-prefs'
-import { ChatIcon, CloseAllIcon, DeleteIcon, FilePlusIcon, FolderPlusIcon, RefreshIcon, RenameIcon, RevealIcon } from '../glyphs'
+import { ChatIcon, CloseAllIcon, DeleteIcon, FilePlusIcon, FolderPlusIcon, HistoryIcon, RefreshIcon, RenameIcon, RevealIcon } from '../glyphs'
 import { TreeIcon } from '../icons/material'
 import type { ProjectFileEntry } from '../../host/types'
 import type { StringKey, T } from '../strings'
@@ -87,10 +103,18 @@ export interface NotebookTabProps {
   onSideResize: (next: number, total: number) => void
   /** Whether this shell gave the page a conversation seat at all. */
   canChat: boolean
-  /** Whether the conversation column is currently shown. */
-  chatVisible: boolean
-  /** Show or hide the conversation column. */
-  onToggleChat: () => void
+  /** Create and retain a fresh Session for one new AI tab. */
+  onCreateChat: () => Promise<ChatSessionHandle>
+  /** Whether earlier Sessions can be restored into an AI tab. */
+  canRestoreChat?: boolean
+  /** Retain an existing Session for one restored AI tab. */
+  onRestoreChat?: (sessionId: string) => Promise<ChatSessionHandle>
+  /** Earlier Sessions of the current workspace, newest first. */
+  chatHistory?: readonly ChatHistoryItem[]
+  /** Live displayed title of every finished Session, by Session id. */
+  chatTitles?: Readonly<Record<string, string | undefined>>
+  /** Draw one AI tab's body under its own retained Session. */
+  renderChat?: (tab: ChatTab, active: boolean) => React.ReactNode
   /** The paper, typeface and text size, owned by the page. */
   prefs: EditorPrefs
   /** Change one of them; the page remembers the result. */
@@ -136,11 +160,18 @@ function countChars(content: string): number {
  */
 export const AUTOSAVE_MS = 900
 
+/** Stable empty title table for a shell that did not provide Session titles. */
+const NO_CHAT_TITLES: Readonly<Record<string, string | undefined>> = {}
+
 // Re-exported for the artifact check, which addresses the page by the same two
 // ids the strip uses.
 export { PAGE_ID, tabElementId }
 
-export function NotebookTab({ t, side, onSideResize, canChat, chatVisible, onToggleChat, prefs, onPrefsChange }: NotebookTabProps): React.ReactElement {
+export function NotebookTab({
+  t, side, onSideResize, canChat, onCreateChat,
+  canRestoreChat = false, onRestoreChat, chatHistory = [], chatTitles = NO_CHAT_TITLES,
+  renderChat, prefs, onPrefsChange,
+}: NotebookTabProps): React.ReactElement {
   const [files, setFiles] = useState<ProjectFileEntry[]>([])
   /**
    * Whether the Host's listing stopped at its entry cap.
@@ -189,17 +220,23 @@ export function NotebookTab({ t, side, onSideResize, canChat, chatVisible, onTog
    * four operations on it live in `state/tabs.ts`, where they are pure and the
    * artifact check can drive them.
    */
-  const [open, setOpen] = useState<OpenFile[]>([])
+  const [open, setOpen] = useState<OpenTab[]>([])
   /**
    * The tab that is drawn.
    *
-   * A path, never an index: the tree marks the row whose path equals it, and a
-   * save names the same path, so closing a tab to its left cannot silently move
-   * the selection to another file.
+   * A tab key ({@link tabKey}), never an index: the tree marks the row whose file
+   * key equals it, and a save names the same path, so closing a tab to its left
+   * cannot silently move the selection to another file.
    */
   const [active, setActive] = useState<string | undefined>(undefined)
-  /** The open record behind the drawn tab, or undefined with every tab closed. */
-  const current = active === undefined ? undefined : findFile(open, active)
+  /** The drawn tab, whichever kind it is; undefined with every tab closed. */
+  const activeTab = findTab(open, active)
+  /** The drawn file record, or undefined while an AI tab (or nothing) is drawn. */
+  const current = activeTab !== undefined && isFileTab(activeTab) ? activeTab : undefined
+  /** The drawn AI tab, or undefined while a file (or nothing) is drawn. */
+  const activeChat = activeTab !== undefined && isChatTab(activeTab) ? activeTab : undefined
+  /** Every open conversation, in strip order; all stay mounted, only one shows. */
+  const chatTabs = useMemo(() => open.filter(isChatTab), [open])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   /** Which create form is open, if any: a file or a directory. */
@@ -265,6 +302,64 @@ export function NotebookTab({ t, side, onSideResize, canChat, chatVisible, onTog
    * close's write landed and hand the new tab the pre-edit bytes.
    */
   const pendingSaves = useRef(new Map<string, Promise<boolean>>())
+  /** False once this editor has unmounted, so a late Session creation is released. */
+  const mountedRef = useRef(true)
+  /**
+   * Session creations still in flight, by chat tab id.
+   *
+   * A tab can be closed before the Host answers its create request. Marking the
+   * request cancelled is what tells the continuation to release the reference it
+   * just received instead of attaching it to a tab that no longer exists.
+   */
+  const chatRequests = useRef(new Map<string, { cancelled: boolean }>())
+  /** Monotonic serial for chat tab ids, so ids are never reused after a close. */
+  const chatSequence = useRef(0)
+  /** Whether the history menu is open. */
+  const [historyOpen, setHistoryOpen] = useState(false)
+  /** The history icon's wrapper and the popover, for the outside-click rule. */
+  const historyButtonRef = useRef<HTMLSpanElement | null>(null)
+  const historyPopoverRef = useRef<HTMLDivElement | null>(null)
+
+  // Close the history menu on a click outside it (the icon toggles it itself) or
+  // on Escape. Only bound while open so the panel adds no idle document listeners.
+  useEffect(() => {
+    if (!historyOpen) return
+    if (typeof document === 'undefined') return
+    const onPointerDown = (event: MouseEvent): void => {
+      const target = event.target as Node | null
+      const button = historyButtonRef.current
+      const popover = historyPopoverRef.current
+      if (target !== null && ((button !== null && button.contains(target))
+        || (popover !== null && popover.contains(target)))) return
+      setHistoryOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setHistoryOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [historyOpen])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      for (const request of chatRequests.current.values()) request.cancelled = true
+      chatRequests.current.clear()
+    }
+  }, [])
+
+  // Follow DSH's live Session titles: a new-session tab starts untitled and shows
+  // the localized New Session label; once its Session has messages the title (or
+  // the untitled label) is applied, which also takes it out of the reusable
+  // new-session slot below. Restored conversations pick up later renames too.
+  useEffect(() => {
+    setOpen(current => applyChatTitles(current, chatTitles))
+  }, [chatTitles])
 
   const loadFiles = useCallback(async () => {
     try {
@@ -499,7 +594,9 @@ export function NotebookTab({ t, side, onSideResize, canChat, chatVisible, onTog
   }, [])
 
   /**
-   * Close one tab, writing it first when it has unsaved changes.
+   * Close one tab: files are written first when they have unsaved changes, and
+   * conversations cancel a Session creation still in flight and let the mounted
+   * chat tab release its reference as it unmounts.
    *
    * Autosave means the author never opted into deciding what happens to a
    * keystroke they typed a moment ago, so closing is not the place to ask them.
@@ -510,15 +607,21 @@ export function NotebookTab({ t, side, onSideResize, canChat, chatVisible, onTog
    * from the list as it is now — after the close it no longer knows where the
    * closed tab was.
    */
-  const closeTab = useCallback(async (path: string): Promise<void> => {
-    const files = openRef.current
-    const file = findFile(files, path)
-    if (file === undefined) return
-    if (file.dirty && !(await save(path))) return
+  const closeTab = useCallback(async (key: string): Promise<void> => {
+    const tabs = openRef.current
+    const tab = findTab(tabs, key)
+    if (tab === undefined) return
+    if (isChatTab(tab)) {
+      // A create still in flight must not attach a Session to a closed tab.
+      const request = chatRequests.current.get(tab.id)
+      if (request !== undefined) request.cancelled = true
+    } else if (tab.dirty && !(await save(tab.path))) {
+      return
+    }
     // Functional, because the strip may have changed while the write was in flight
-    // and `files` is then a frame old.
-    setOpen(current => closeFile(current, path))
-    setActive(previous => nextActive(files, path, previous))
+    // and `tabs` is then a frame old.
+    setOpen(current => removeTab(current, key))
+    setActive(previous => nextActive(tabs, key, previous))
   }, [save])
 
   /**
@@ -537,15 +640,22 @@ export function NotebookTab({ t, side, onSideResize, canChat, chatVisible, onTog
    * and the author may have switched tabs in the meantime.
    */
   const closeAll = useCallback(async (): Promise<void> => {
-    const files = openRef.current
-    if (files.length === 0) return
+    const tabs = openRef.current
+    if (tabs.length === 0) return
     const refused = new Set<string>()
-    for (const file of files) {
-      if (file.dirty && !(await save(file.path))) refused.add(file.path)
+    for (const tab of tabs) {
+      if (isFileTab(tab) && tab.dirty && !(await save(tab.path))) refused.add(tab.path)
     }
-    const leaving = new Set(planCloseAll(files, refused, active).close)
-    setOpen(current => current.filter(file => !leaving.has(file.path)))
-    setActive(previous => planCloseAll(files, refused, previous).active)
+    const leaving = new Set(planCloseAll(tabs, refused, active).close)
+    // Conversations have no buffer to flush, but their pending Session creations
+    // are cancelled with the tabs so nothing attaches after the strip empties.
+    for (const tab of tabs) {
+      if (!isChatTab(tab) || !leaving.has(tabKey(tab))) continue
+      const request = chatRequests.current.get(tab.id)
+      if (request !== undefined) request.cancelled = true
+    }
+    setOpen(current => current.filter(tab => !leaving.has(tabKey(tab))))
+    setActive(previous => planCloseAll(tabs, refused, previous).active)
   }, [active, save])
 
   /**
@@ -567,8 +677,9 @@ export function NotebookTab({ t, side, onSideResize, canChat, chatVisible, onTog
   // several tabs is that the author does not have to remember which one is unsaved.
   useEffect(() => {
     if (busy) return
-    const timers = open.flatMap((file) => {
-      if (!file.dirty || file.loading) return []
+    const timers = open.flatMap((tab) => {
+      if (!isFileTab(tab) || !tab.dirty || tab.loading) return []
+      const file = tab
       if (failedDrafts.current.get(file.path) === file.draft) return []
       const { path } = file
       return [setTimeout(() => { void save(path) }, AUTOSAVE_MS)]
@@ -610,23 +721,158 @@ export function NotebookTab({ t, side, onSideResize, canChat, chatVisible, onTog
       return
     }
     setUnsupported(undefined)
-    const leaving = active === undefined ? undefined : findFile(openRef.current, active)
-    if (leaving !== undefined && leaving.dirty && leaving.path !== path) void save(leaving.path)
+    const leaving = findTab(openRef.current, active)
+    if (leaving !== undefined && isFileTab(leaving) && leaving.dirty && leaving.path !== path) void save(leaving.path)
     if (findFile(openRef.current, path) === undefined) {
       setOpen(files => openFile(files, path))
       // `loadInto` reads the file, and a close may have a write for the same path
       // in flight; that is why the read waits for it (see `pendingSaves`).
       void loadInto(path)
     }
-    setActive(path)
+    setActive(fileKey(path))
   }, [active, files, loadInto, save])
 
   // Whatever is drawn must be visible: a highlighted row inside a collapsed folder
   // is a selection the author cannot see, which reads as "nothing is open". The
   // strip scrolls its own drawn tab into view (`TabStrip`).
+  const activeFilePath = current?.path
   useEffect(() => {
-    if (active !== undefined) reveal(active)
-  }, [active, reveal])
+    if (activeFilePath !== undefined) reveal(activeFilePath)
+  }, [activeFilePath, reveal])
+
+  /**
+   * Put one strip tab in front of the author.
+   *
+   * A file tab goes through {@link choose} so aiming, the cursor and the save of
+   * the tab being left follow the same path as a tree click. An AI tab only needs
+   * the file being left flushed and the notice cleared: it has no tree row and no
+   * unsaved buffer of its own.
+   */
+  const activateTab = useCallback((key: string): void => {
+    const tab = findTab(openRef.current, key)
+    if (tab === undefined) return
+    if (isFileTab(tab)) {
+      choose(tab.path)
+      return
+    }
+    const leaving = findTab(openRef.current, active)
+    if (leaving !== undefined && isFileTab(leaving) && leaving.dirty) void save(leaving.path)
+    setUnsupported(undefined)
+    setActive(chatKey(tab.id))
+  }, [active, choose, save])
+
+  /**
+   * Open a fresh AI conversation as a new tab and start its Session.
+   *
+   * Only one fresh (untitled) new-session tab is kept: if one is already open —
+   * including one still starting — the click brings it forward instead of minting
+   * another blank Session. Once DSH gives that Session a title after its first
+   * message, the tab is no longer a new-session tab and the next click opens a new
+   * one, matching DSH's own New Session behaviour.
+   *
+   * The tab is drawn immediately — the strip answers the click before the Host
+   * has answered — and the creation promise fills in its retained Session
+   * afterwards. If the tab is closed first, the continuation releases the
+   * reference instead of attaching it; if creation fails, the tab keeps its place
+   * with the message so the author can read it and close it like any other tab.
+   */
+  const openAiChat = useCallback((): void => {
+    if (!canChat) return
+    const before = openRef.current
+    const existingNew = findNewSessionTab(before)
+    if (existingNew !== undefined) {
+      const leavingExisting = findTab(before, active)
+      if (leavingExisting !== undefined && isFileTab(leavingExisting) && leavingExisting.dirty) {
+        void save(leavingExisting.path)
+      }
+      setUnsupported(undefined)
+      setActive(chatKey(existingNew.id))
+      setHistoryOpen(false)
+      return
+    }
+    const leaving = findTab(before, active)
+    if (leaving !== undefined && isFileTab(leaving) && leaving.dirty) void save(leaving.path)
+    chatSequence.current += 1
+    const { tabs, tab } = openChatTab(before, chatSequence.current)
+    // Keep the ref ahead of the render so a second click in the same frame cannot
+    // reuse the same chat id.
+    openRef.current = tabs
+    setOpen(tabs)
+    setActive(chatKey(tab.id))
+    setUnsupported(undefined)
+    setError(undefined)
+    setHistoryOpen(false)
+    const request = { cancelled: false }
+    chatRequests.current.set(tab.id, request)
+    void (async () => {
+      try {
+        const session = await onCreateChat()
+        if (request.cancelled || !mountedRef.current) {
+          session.reference.release()
+          return
+        }
+        setOpen(current => attachChatSession(current, tab.id, session))
+      } catch (cause: unknown) {
+        if (request.cancelled || !mountedRef.current) return
+        setOpen(current => failChatSession(current, tab.id, messageOf(cause)))
+      } finally {
+        chatRequests.current.delete(tab.id)
+      }
+    })()
+  }, [active, canChat, onCreateChat, save])
+
+  /**
+   * Open an earlier Session from the history menu in an AI tab, or bring its tab
+   * forward when it is already open.
+   *
+   * Restoring pins the tab to the existing Session (`retain`), so the whole
+   * transcript is shown and the next message continues that same conversation.
+   * A Session already open in an AI tab is switched to rather than mounted twice.
+   * The tab appears at once with the Session's title; the retained reference fills
+   * in afterwards through the same path a new conversation takes, including the
+   * closed-before-answer release and the readable failure state.
+   */
+  const restoreAiChat = useCallback((entry: ChatHistoryItem): void => {
+    if (canRestoreChat !== true || onRestoreChat === undefined) return
+    const before = openRef.current
+    const leaving = findTab(before, active)
+    if (leaving !== undefined && isFileTab(leaving) && leaving.dirty) void save(leaving.path)
+    const existing = findChatBySession(before, entry.sessionId)
+    if (existing !== undefined) {
+      setUnsupported(undefined)
+      setActive(chatKey(existing.id))
+      setHistoryOpen(false)
+      return
+    }
+    chatSequence.current += 1
+    const { tabs, tab } = openChatTab(before, chatSequence.current, {
+      sessionId: entry.sessionId,
+      title: entry.title,
+    })
+    openRef.current = tabs
+    setOpen(tabs)
+    setActive(chatKey(tab.id))
+    setUnsupported(undefined)
+    setError(undefined)
+    setHistoryOpen(false)
+    const request = { cancelled: false }
+    chatRequests.current.set(tab.id, request)
+    void (async () => {
+      try {
+        const session = await onRestoreChat(entry.sessionId)
+        if (request.cancelled || !mountedRef.current) {
+          session.reference.release()
+          return
+        }
+        setOpen(current => attachChatSession(current, tab.id, session))
+      } catch (cause: unknown) {
+        if (request.cancelled || !mountedRef.current) return
+        setOpen(current => failChatSession(current, tab.id, messageOf(cause)))
+      } finally {
+        chatRequests.current.delete(tab.id)
+      }
+    })()
+  }, [active, canRestoreChat, onRestoreChat, save])
 
   /**
    * Create whatever the open form asks for, in the directory the column is aimed
@@ -699,7 +945,7 @@ export function NotebookTab({ t, side, onSideResize, canChat, chatVisible, onTog
   const onKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return
     event.preventDefault()
-    const dirty = openRef.current.filter(file => file.dirty && !file.loading)
+    const dirty = openRef.current.filter((file): file is OpenFile => isFileTab(file) && file.dirty && !file.loading)
     for (const file of dirty) failedDrafts.current.delete(file.path)
     for (const file of dirty) void save(file.path)
   }, [save])
@@ -777,8 +1023,8 @@ export function NotebookTab({ t, side, onSideResize, canChat, chatVisible, onTog
       // The open tab follows the file: its path is the write target and the tab's
       // identity, so a tab left on the old path would save over a file that no
       // longer exists and the new one would look closed.
-      setOpen(list => list.map(file => rekeyFile(file, renaming.path, renamed.path)))
-      setActive(previous => previous === renaming.path ? renamed.path : previous)
+      setOpen(list => list.map(file => isFileTab(file) ? rekeyFile(file, renaming.path, renamed.path) : file))
+      setActive(previous => previous === fileKey(renaming.path) ? fileKey(renamed.path) : previous)
       if (targetDir === renaming.path) setTargetDir(renamed.path)
       // The heading's edit actions follow the entry through its rename, the same
       // way the tab does; a cursor left on the old path would disable both buttons.
@@ -833,13 +1079,18 @@ export function NotebookTab({ t, side, onSideResize, canChat, chatVisible, onTog
       // longer exists is a write into nothing — and the drawn one moves to its
       // neighbour, the same rule closing a tab by hand uses.
       const before = openRef.current
-      const removed = before.filter(file => gone(file.path))
-      const remaining = before.filter(file => !gone(file.path))
+      const goneTab = (tab: OpenTab): boolean => isFileTab(tab) && gone(tab.path)
+      const removed = before.filter(goneTab)
+      const remaining = before.filter(tab => !goneTab(tab))
       setOpen(remaining)
       setActive((previous) => {
-        if (previous === undefined || !gone(previous)) return previous
-        const after = nextActive(removed, path, previous)
-        return remaining.some(file => file.path === after) ? after : remaining[0]?.path
+        if (previous === undefined || !removed.some(tab => tabKey(tab) === previous)) return previous
+        // Land on the nearest surviving tab after the closed one, wrapping to the
+        // start, rather than on another tab the same deletion took with it.
+        const at = before.findIndex(tab => tabKey(tab) === previous)
+        const after = at < 0 ? [...before] : [...before.slice(at + 1), ...before.slice(0, at)]
+        const survivor = after.find(tab => !goneTab(tab))
+        return survivor === undefined ? undefined : tabKey(survivor)
       })
       setFiles(list => list.filter(entry => !gone(entry.path)))
       if (gone(targetDir)) setTargetDir(PROJECT_ROOT)
@@ -1017,7 +1268,7 @@ export function NotebookTab({ t, side, onSideResize, canChat, chatVisible, onTog
           // The row of the file the editor is drawing. An open-but-not-drawn tab is
           // a different state, and is marked as one: a tree with two highlighted
           // rows would read as "two files are open in the same place".
-          'data-active': node.path === active,
+          'data-active': fileKey(node.path) === active,
           'data-open': findFile(open, node.path) === undefined ? 'false' : 'true',
           // A file the editor cannot open is still a file: it is listed, marked, and
           // clickable (the click explains why there is no page for it).
@@ -1324,15 +1575,15 @@ export function NotebookTab({ t, side, onSideResize, canChat, chatVisible, onTog
    * Two facts about *this* file, not controls: hence text at the end of the strip
    * rather than buttons beside the pickers.
    */
-  const fileMeta = [
+  const fileMeta = current === undefined ? null : [
     React.createElement('span', { key: 'chars', className: 'dsh-notebook-count' },
-      `${String(countChars(current?.draft ?? ''))} ${t('chars')}`),
+      `${String(countChars(current.draft))} ${t('chars')}`),
     React.createElement('span', {
       key: 'state',
       className: 'dsh-notebook-count',
       'data-role': 'save-state',
-      style: current !== undefined && current.dirty ? { color: 'var(--dsw-alias-state-warn-primary)' } : undefined,
-    }, current !== undefined && current.dirty ? t('unsaved') : t('saved')),
+      style: current.dirty ? { color: 'var(--dsw-alias-state-warn-primary)' } : undefined,
+    }, current.dirty ? t('unsaved') : t('saved')),
   ]
 
   // The page: paper colour, typeface and size travel as CSS variables, so the
@@ -1382,25 +1633,23 @@ export function NotebookTab({ t, side, onSideResize, canChat, chatVisible, onTog
       // row: the caret lives in the page underneath the pinned head, so a handler
       // bound to the head alone would never see the key.
       //
-      // The band ends with the two panel-wide controls, in the order the panel reads:
-      // **close every open document**, then **show or hide the conversation
-      // column**. Neither is a control of one tab, which is why both live here
-      // rather than in the strip: the strip is a set of files, and these act on the
-      // set or on the column beside it.
+      // The band ends with the panel-wide controls, in the order the panel reads:
+      // **close every open tab**, then **browse earlier conversations**, then
+      // **open a fresh AI conversation tab**. None is a control of one tab, which is
+      // why they live here rather than in the strip: the strip is the set of open
+      // tabs, and these act on the set, add to it, or restore an older Session.
       //
-      // The conversation switch is the **last thing in this band**, at its right end
-      // past the pickers. It used to sit in the directory column's heading, beside
-      // the create icons — but it hides a column, not a file, so it changes what the
-      // panel shows rather than what this column acts on. Here it is the last
-      // control on the band that runs across the whole panel, which is where the
-      // panel-wide switches belong. Both it and the close-all icon are outside the
-      // scrolling picker row on purpose: a control pinned to the right edge must not
-      // be something you have to scroll sideways to find.
+      // The conversation icon is the **last thing in this band**, at its right end
+      // past the pickers. It opens a new tab on every click rather than toggling a
+      // column, so it is never a pressed/unpressed switch. The history icon beside
+      // it opens a popover list of the current workspace's earlier Sessions; its
+      // popover is rendered below as a child of the editor head (not of this
+      // overflow-hidden toolbar) so it can extend over the tab strip and page.
       React.createElement('div', { className: 'dsh-notebook-toolbar' },
         typebar,
         // Disabled, not hidden, with nothing open — the same rule the directory
         // heading's two edit actions follow: the band keeps its shape as the author
-        // opens and closes files, and the tooltip still says what the control is.
+        // opens and closes tabs, and the tooltip still says what the control is.
         React.createElement(Button, {
           variant: 'icon',
           title: t('closeAll'),
@@ -1411,73 +1660,126 @@ export function NotebookTab({ t, side, onSideResize, canChat, chatVisible, onTog
           },
           onClick: () => { void closeAll() },
         }, React.createElement(CloseAllIcon, {})),
+        canChat && canRestoreChat
+          ? React.createElement('span', {
+            className: 'dsh-notebook-historyAnchor',
+            ref: historyButtonRef,
+          }, React.createElement(Button, {
+            variant: 'icon',
+            title: t('chatHistory'),
+            attrs: {
+              'data-action': 'chat-history',
+              'aria-label': t('chatHistory'),
+              'aria-haspopup': 'dialog',
+              'aria-expanded': historyOpen ? 'true' : 'false',
+            },
+            onClick: () => { setHistoryOpen(current => !current) },
+          }, React.createElement(HistoryIcon, {})))
+          : null,
         canChat
           ? React.createElement(Button, {
             variant: 'icon',
-            title: chatVisible ? t('hideChat') : t('showChat'),
+            title: t('newChat'),
             attrs: {
-              'data-action': 'toggle-chat',
-              'aria-pressed': chatVisible ? 'true' : 'false',
-              'aria-label': chatVisible ? t('hideChat') : t('showChat'),
+              'data-action': 'new-chat',
+              'aria-label': t('newChat'),
             },
-            onClick: onToggleChat,
+            onClick: openAiChat,
           }, React.createElement(ChatIcon, {}))
           : null,
       ),
       React.createElement(TabStrip, {
-        files: open,
+        tabs: open,
         active,
         t,
-        onChoose: choose,
-        onClose: (path: string) => { void closeTab(path) },
+        onChoose: activateTab,
+        onClose: (key: string) => { void closeTab(key) },
         meta: fileMeta,
       }),
+      historyOpen
+        ? React.createElement('div', {
+          className: 'dsh-notebook-history',
+          role: 'dialog',
+          'aria-label': t('chatHistory'),
+          ref: historyPopoverRef,
+        },
+        React.createElement('div', { className: 'dsh-notebook-historyTitle' }, t('chatHistory')),
+        chatHistory.length === 0
+          ? React.createElement('div', { className: 'dsh-notebook-historyEmpty' }, t('chatHistoryEmpty'))
+          : React.createElement('div', { className: 'dsh-notebook-historyList' },
+            ...chatHistory.map((entry) => {
+              const openedTab = findChatBySession(open, entry.sessionId)
+              const meta = [
+                openedTab === undefined ? '' : t('chatOpened'),
+                entry.running ? t('chatRunning') : '',
+                chatRelativeTime(entry.updatedAt, Date.now(), t),
+              ].filter(part => part.length > 0).join(' · ')
+              return React.createElement('button', {
+                key: entry.sessionId,
+                type: 'button',
+                className: 'dsh-notebook-historyItem',
+                title: entry.title,
+                'data-action': 'restore-chat',
+                'data-session-id': entry.sessionId,
+                'data-chat-opened': openedTab === undefined ? 'false' : 'true',
+                onClick: () => { restoreAiChat(entry) },
+              },
+              React.createElement('span', { className: 'dsh-notebook-historyItemTitle' }, entry.title),
+              React.createElement('span', { className: 'dsh-notebook-historyItemMeta' }, meta))
+            })))
+        : null,
     ),
-    current === undefined
+    activeTab === undefined
       ? React.createElement('div', { className: 'dsh-notebook-empty' }, t('openHint'))
       : React.createElement('div', {
         className: 'dsh-notebook-editor',
-        style: docStyle,
         // The region the tabs control, for assistive technology: `role=tab` means
         // nothing without a panel it owns and is labelled by.
         id: PAGE_ID,
         role: 'tabpanel',
-        'aria-labelledby': tabElementId(current.path),
+        'aria-labelledby': tabElementId(tabKey(activeTab)),
         tabIndex: -1,
       },
-      // A tab whose read has not landed yet is not an empty file: showing an empty
-      // editable page would invite the author to type into a buffer that is about
-      // to be replaced. It says what it is instead, and becomes the page when the
-      // text arrives.
-      current.loading
-        ? React.createElement('div', { className: 'dsh-notebook-empty' }, t('loadingFile'))
-        : React.createElement('div', { className: 'dsh-notebook-doc', style: docStyle },
-          React.createElement('div', { className: 'dsh-notebook-editorBody' },
-            // The rendered page edits the tab's draft directly: `Wysiwyg` hands back
-            // rebuilt markdown on every keystroke, so the count, the dirty flag and
-            // the save all mean the same thing in both modes. The source side is a
-            // textarea with a colour layer behind it (`SourceEditor`) — same buffer,
-            // same autosave, and a file whose bytes matter is never rewritten.
-            rendered
-              ? React.createElement(Wysiwyg, {
-                // The key names the *file* as well as the parse: switching tabs must
-                // build a new editor rather than hand the previous file's DOM a
-                // different chapter.
-                key: `${current.path}:${String(current.docToken)}`,
-                text: current.draft,
-                onChange: (markdown: string) => { edit(current.path, markdown) },
-              })
-              : React.createElement(SourceEditor, {
-                path: current.path,
-                value: current.draft,
-                onChange: (text: string) => { edit(current.path, text) },
-                // The source view names its own grammar, or says why it has none.
-                plainLabel: t('plainText'),
-                uncolouredLabel: t('uncoloured'),
-              }),
-          ),
-        ),
+      React.createElement('div', { className: 'dsh-notebook-editorBody' },
+        // A tab whose read has not landed yet is not an empty file: showing an empty
+        // editable page would invite the author to type into a buffer that is about
+        // to be replaced. It says what it is instead, and becomes the page when the
+        // text arrives.
+        current === undefined
+          ? null
+          : current.loading
+            ? React.createElement('div', { className: 'dsh-notebook-empty' }, t('loadingFile'))
+            : React.createElement('div', { className: 'dsh-notebook-doc', style: docStyle },
+              // The rendered page edits the tab's draft directly: `Wysiwyg` hands back
+              // rebuilt markdown on every keystroke, so the count, the dirty flag and
+              // the save all mean the same thing in both modes. The source side is a
+              // textarea with a colour layer behind it (`SourceEditor`) — same buffer,
+              // same autosave, and a file whose bytes matter is never rewritten.
+              rendered
+                ? React.createElement(Wysiwyg, {
+                  // The key names the *file* as well as the parse: switching tabs must
+                  // build a new editor rather than hand the previous file's DOM a
+                  // different chapter.
+                  key: `${current.path}:${String(current.docToken)}`,
+                  text: current.draft,
+                  onChange: (markdown: string) => { edit(current.path, markdown) },
+                })
+                : React.createElement(SourceEditor, {
+                  path: current.path,
+                  value: current.draft,
+                  onChange: (text: string) => { edit(current.path, text) },
+                  // The source view names its own grammar, or says why it has none.
+                  plainLabel: t('plainText'),
+                  uncolouredLabel: t('uncoloured'),
+                }),
+            ),
+        // Every AI tab stays mounted; only the drawn one is visible, so its chat
+        // keeps its scroll position and composer draft across a visit to a file or
+        // another conversation. `renderChat` draws them under their own retained
+        // Sessions.
+        ...chatTabs.map(tab => renderChat?.(tab, activeChat?.id === tab.id) ?? null),
       ),
+    ),
   )
 
   /**

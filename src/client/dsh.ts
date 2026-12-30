@@ -86,6 +86,37 @@ export interface UiWorkspaceService {
   }): Promise<void>
 }
 
+/**
+ * The slice of the Client `sessions` service needed to mint an AI tab's Session.
+ *
+ * Read from the live Client services (\`cordis_inspect\` -> client \`Service\`, \`sessions\`),
+ * not inferred: \`create\` mints a fresh blank and \`retain\` hands back the owned
+ * reference a \`SessionProvider\` needs. The notebook keeps that reference until
+ * the tab unmounts, exactly as the shipped right sidebar does for its views.
+ */
+export interface SessionsServiceLike {
+  /** Create (or deliberately reuse) a Session, returning its id. */
+  create(options?: {
+    readonly workspaceId?: string
+    readonly cwd?: string
+    readonly sessionId?: string
+    readonly agentPreset?: string
+  }): Promise<string>
+  /** Retain an exact Session generation for one owner. */
+  retain(target: string, options: {
+    readonly source: string
+    readonly facets?: Readonly<Record<string, true>>
+    readonly connection?: boolean
+  }): SessionReferenceLike
+}
+
+/** A retained Session reference: the framework \`SessionProvider\` target. */
+export interface SessionReferenceLike {
+  readonly sessionId: string
+  readonly ready: Promise<unknown>
+  release(): void
+}
+
 /** Handles a Workspace the embedded Hero picker chose. */
 export type WorkspaceSelectedHandler = (
   workspaceId: string,
@@ -192,5 +223,6 @@ export interface ClientContext {
    */
   get(name: 'uiWorkspace'): UiWorkspaceService | undefined
   get(name: 'contextMenus'): ContextMenusService | undefined
+  get(name: 'sessions'): SessionsServiceLike | undefined
   get(name: string): unknown
 }

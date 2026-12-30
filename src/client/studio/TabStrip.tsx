@@ -1,44 +1,54 @@
 /**
  * The editor's tab strip.
  *
- * One tab per open file, directly under the typography row: the row is the
- * panel's own controls, the tabs are the documents, and a document's name is what
- * the strip is for. Each tab carries the same type artwork the directory tree drew
- * for that file ({@link TreeIcon}), so the two lists name the same thing the same
- * way — a `.md` chapter looks like a `.md` chapter wherever it is listed.
+ * One tab per open file or AI conversation, directly under the typography row:
+ * the row is the panel's own controls, the tabs are the documents (and chats),
+ * and a tab's name is what the strip is for. File tabs carry the same type
+ * artwork the directory tree drew for that file ({@link TreeIcon}); AI tabs carry
+ * the conversation glyph from the toolbar. Both close through the same control.
  *
  * Kept apart from `NotebookTab` because it owns nothing: it renders a list and
  * reports the two gestures a strip has, and the page decides what they mean (a
- * choose activates a tab, a close may write it first).
+ * choose activates a tab, a close may write a file first or release a Session).
  *
  * Two details are less obvious than the drawing:
  *
  * - **A repeated file name says which one it is.** Chapters live in folders, so
  *   `第一章/笔记.md` and `第二章/笔记.md` are both `笔记.md`; a strip that showed only
  *   the last segment would offer two identical-looking tabs. When two open files
- *   share a name, each of them names its folder too.
+ *   share a name, each of them names its folder too. Fresh AI tabs use DSH's own
+ *   "新会话" title; a restored conversation names its Session title instead.
  * - **The keyboard runs the strip.** One Tab stop (the drawn tab), arrows to move,
  *   `Delete` to close — which is what lets the close control be out of the tab
  *   order for every tab but the drawn one without hiding the action.
  */
 import * as React from 'react'
 import { useEffect, useRef } from 'react'
+import { ChatIcon } from '../glyphs'
 import { TreeIcon } from '../icons/material'
-import { fileNameOf, nextActive, PAGE_ID, tabElementId } from '../state/tabs'
-import type { OpenFile } from '../state/tabs'
+import {
+  fileNameOf,
+  isChatTab,
+  isFileTab,
+  nextActive,
+  PAGE_ID,
+  tabElementId,
+  tabKey,
+} from '../state/tabs'
+import type { ChatTab, OpenFile, OpenTab } from '../state/tabs'
 import type { T } from '../strings'
 
 export interface TabStripProps {
-  /** The open files, in the order the tabs are drawn. */
-  files: readonly OpenFile[]
-  /** The path whose tab is drawn; the only one with a full-opacity face. */
+  /** The open tabs, in the order they are drawn. */
+  tabs: readonly OpenTab[]
+  /** The key of the drawn tab; the only one with a full-opacity face. */
   active: string | undefined
   /** The panel's translator. */
   t: T
   /** A tab was clicked, or reached with the arrow keys. */
-  onChoose: (path: string) => void
+  onChoose: (key: string) => void
   /** The close control was used, or `Delete` was pressed on a focused tab. */
-  onClose: (path: string) => void
+  onClose: (key: string) => void
   /**
    * The count and save state of the drawn file.
    *
@@ -49,25 +59,40 @@ export interface TabStripProps {
   meta?: React.ReactNode
 }
 
-/** A tab is 30px tall, so its type artwork is drawn a size down from the tree's. */
+/** A tab is 30px tall, so its artwork is drawn a size down from the tree's. */
 const TAB_ICON_SIZE = 14
 
 /**
- * A tab's displayed name.
+ * A file tab's displayed name.
  *
- * The last segment, unless another open tab has the same one — then the folder it
+ * The last segment, unless another open file has the same one — then the folder it
  * sits in is appended, because two identical labels would make the strip useless
  * for exactly the workspace this plugin is built for (a folder per chapter).
- * @param files - every open file, so the collision can be seen.
- * @param file - the tab being named.
+ * @param tabs - every open tab, so the collision can be seen among files.
+ * @param file - the file tab being named.
  * @returns the label, and the full path for its tooltip.
  */
-export function tabLabel(files: readonly OpenFile[], file: OpenFile): string {
+export function tabLabel(tabs: readonly OpenTab[], file: OpenFile): string {
   const name = fileNameOf(file.path)
-  const repeated = files.some(other => other.path !== file.path && fileNameOf(other.path) === name)
+  const repeated = tabs.some(other => isFileTab(other) && other.path !== file.path && fileNameOf(other.path) === name)
   if (!repeated) return name
   const parent = file.path.split('/').slice(-2, -1)[0]
   return parent === undefined ? name : `${name} · ${parent}`
+}
+
+/**
+ * The name a tab shows, for both kinds.
+ * @param tabs - every open tab, for file-name collisions.
+ * @param tab - the tab being named.
+ * @param t - the panel translator.
+ * @returns the file label, or the restored Session's title for a conversation;
+ *   a fresh conversation is `新会话`, the same title DSH gives a new Session.
+ */
+export function tabDisplayName(tabs: readonly OpenTab[], tab: OpenTab, t: T): string {
+  if (isChatTab(tab)) return tab.title !== undefined && tab.title.length > 0
+    ? tab.title
+    : t('newSession')
+  return tabLabel(tabs, tab)
 }
 
 /**
@@ -75,9 +100,9 @@ export function tabLabel(files: readonly OpenFile[], file: OpenFile): string {
  * @param props - see {@link TabStripProps}.
  * @returns the tab list, or `null` with every tab closed.
  */
-export function TabStrip({ files, active, t, onChoose, onClose, meta }: TabStripProps): React.ReactElement | null {
+export function TabStrip({ tabs, active, t, onChoose, onClose, meta }: TabStripProps): React.ReactElement | null {
   /**
-   * The rendered tab elements, by path.
+   * The rendered tab elements, by key.
    *
    * The strip is one control for the keyboard: the arrows move the selection, so
    * focus has to move with it. A map of nodes is what lets that happen without
@@ -94,19 +119,19 @@ export function TabStrip({ files, active, t, onChoose, onClose, meta }: TabStrip
   const wanted = useRef<string | undefined>(undefined)
 
   // The drawn tab is kept in view as the strip fills up: a tab that scrolled off
-  // the edge is a file the author cannot see they have open. The same pass claims a
-  // pending focus request.
+  // the edge is something the author cannot see they have open. The same pass
+  // claims a pending focus request.
   useEffect(() => {
-    const path = wanted.current
-    if (path !== undefined) {
+    const key = wanted.current
+    if (key !== undefined) {
       wanted.current = undefined
-      nodes.current.get(path)?.focus()
+      nodes.current.get(key)?.focus()
     } else if (active !== undefined) {
       nodes.current.get(active)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     }
-  }, [active, files.length])
+  }, [active, tabs.length])
 
-  if (files.length === 0) return null
+  if (tabs.length === 0) return null
 
   /**
    * Move or close from the keyboard.
@@ -116,30 +141,32 @@ export function TabStrip({ files, active, t, onChoose, onClose, meta }: TabStrip
    * and hand the focus on; `Enter` / `Space` activate, which is what a tab that is
    * reached with Tab expects.
    */
-  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>, file: OpenFile): void => {
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>, tab: OpenTab): void => {
+    const key = tabKey(tab)
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
-      onChoose(file.path)
+      onChoose(key)
       return
     }
     if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
       event.preventDefault()
-      if (files.length < 2) return
-      const index = files.findIndex(entry => entry.path === file.path)
+      if (tabs.length < 2) return
+      const index = tabs.findIndex(entry => tabKey(entry) === key)
       const step = event.key === 'ArrowRight' ? 1 : -1
-      const next = files[(index + step + files.length) % files.length]
+      const next = tabs[(index + step + tabs.length) % tabs.length]
       if (next === undefined) return
-      wanted.current = next.path
-      onChoose(next.path)
+      const nextKey = tabKey(next)
+      wanted.current = nextKey
+      onChoose(nextKey)
       return
     }
     if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault()
       // Worked out before the close lands, because after it the list no longer
       // knows where the closed tab was.
-      const after = nextActive(files, file.path, active)
+      const after = nextActive(tabs, key, active)
       wanted.current = after
-      onClose(file.path)
+      onClose(key)
     }
   }
 
@@ -151,34 +178,48 @@ export function TabStrip({ files, active, t, onChoose, onClose, meta }: TabStrip
   React.createElement('div', {
     className: 'dsh-notebook-tabList',
     role: 'tablist',
-    'aria-label': t('openFiles'),
+    'aria-label': t('openTabs'),
     'aria-orientation': 'horizontal',
-  }, ...files.map((file) => {
-    const name = tabLabel(files, file)
-    const isActive = file.path === active
+  }, ...tabs.map((tab) => {
+    const key = tabKey(tab)
+    const name = tabDisplayName(tabs, tab, t)
+    const isActive = key === active
+    const dirty = isFileTab(tab) && tab.dirty
+    const closeLabel = isChatTab(tab) ? t('closeChat') : t('closeFile')
+    const chatState = isChatTab(tab)
+      ? tab.error !== undefined ? 'error' : tab.loading ? 'loading' : 'ready'
+      : undefined
+    // An AI tab's name already carries its number or restored title:
+    // `关闭 AI 对话 1`, not the doubled `关闭 AI 对话 AI 对话 1` a shared
+    // `${label} ${name}` would build. A restored conversation names its title.
+    const closeName = isChatTab(tab)
+      ? tab.title !== undefined && tab.title.length > 0 ? tab.title : String(tab.ordinal)
+      : name
     return React.createElement('div', {
-      key: file.path,
-      id: tabElementId(file.path),
+      key,
+      id: tabElementId(key),
       className: 'dsh-notebook-tab',
       role: 'tab',
-      title: file.path,
+      title: isFileTab(tab) ? tab.path : name,
       // Said explicitly rather than left to the children: `role=tab` treats its
       // contents as presentational, so the close button inside would otherwise be
       // the only thing a name is computed from — and the unsaved state would be
       // silent, because the dot is decorative.
-      'aria-label': file.dirty ? `${name}${t('unsavedSuffix')}` : name,
+      'aria-label': dirty ? `${name}${t('unsavedSuffix')}` : name,
       'aria-selected': isActive ? 'true' : 'false',
       'aria-controls': PAGE_ID,
       'data-active': isActive ? 'true' : 'false',
-      'data-dirty': file.dirty ? 'true' : 'false',
-      'data-tab-path': file.path,
+      'data-tab-key': key,
+      'data-tab-kind': tab.kind,
+      ...(chatState === undefined ? {} : { 'data-chat-state': chatState }),
+      ...(isFileTab(tab) ? { 'data-tab-path': tab.path, 'data-dirty': dirty ? 'true' : 'false' } : {}),
       // Roving tab index: one stop for the whole strip, on the tab that is drawn.
       tabIndex: isActive ? 0 : -1,
       ref: (node: HTMLElement | null) => {
-        if (node === null) nodes.current.delete(file.path)
-        else nodes.current.set(file.path, node)
+        if (node === null) nodes.current.delete(key)
+        else nodes.current.set(key, node)
       },
-      onClick: () => { onChoose(file.path) },
+      onClick: () => { onChoose(key) },
       // Middle-click closes, the gesture every editor's tab strip has. The press is
       // stopped as well as the click: Windows would otherwise start autoscroll on
       // the button-down and never let the tab strip see the `auxclick`.
@@ -188,22 +229,29 @@ export function TabStrip({ files, active, t, onChoose, onClose, meta }: TabStrip
       onAuxClick: (event: React.MouseEvent<HTMLDivElement>) => {
         if (event.button !== 1) return
         event.preventDefault()
-        onClose(file.path)
+        onClose(key)
       },
-      onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => { onKeyDown(event, file) },
+      onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => { onKeyDown(event, tab) },
     },
-    // The tree's own drawing for this name, one step smaller.
-    React.createElement(TreeIcon, { name: fileNameOf(file.path), size: TAB_ICON_SIZE }),
+    // The tree's own drawing for a file name; the toolbar's bubble for a chat.
+    isChatTab(tab)
+      ? React.createElement(ChatIcon, { size: TAB_ICON_SIZE })
+      : React.createElement(TreeIcon, { name: fileNameOf(isFileTab(tab) ? tab.path : ''), size: TAB_ICON_SIZE }),
     React.createElement('span', { className: 'dsh-notebook-tabName' }, name),
-    // The dot marks an unsaved tab *other than the drawn one*: the toolbar's 未保存
-    // already says the file on screen has pending changes, and two marks for the
-    // same fact in the same band read as two problems.
-    file.dirty && !isActive ? React.createElement('span', { className: 'dsh-notebook-tabDot', 'aria-hidden': true }) : null,
+    // The dot marks an unsaved file tab *other than the drawn one*: the toolbar's
+    // 未保存 already says the file on screen has pending changes, and two marks for
+    // the same fact in the same band read as two problems.
+    dirty && !isActive ? React.createElement('span', { className: 'dsh-notebook-tabDot', 'aria-hidden': true }) : null,
+    // A conversation that failed to start marks its tab too, so a background
+    // failure is not hidden just because another tab is drawn.
+    chatState === 'error'
+      ? React.createElement('span', { className: 'dsh-notebook-tabDot', 'data-tone': 'error', 'aria-hidden': true })
+      : null,
     React.createElement('button', {
       type: 'button',
       className: 'dsh-notebook-tabClose',
-      title: t('closeFile'),
-      'aria-label': `${t('closeFile')} ${name}`,
+      title: closeLabel,
+      'aria-label': `${closeLabel} ${closeName}`,
       // Reachable from the tab that is drawn, and out of the way for the rest: the
       // keyboard's way to close any tab is `Delete` on it.
       tabIndex: isActive ? 0 : -1,
@@ -211,7 +259,7 @@ export function TabStrip({ files, active, t, onChoose, onClose, meta }: TabStrip
         // Without this the tab underneath would also be activated, and a close
         // followed by an immediate re-open reads as "the button did nothing".
         event.stopPropagation()
-        onClose(file.path)
+        onClose(key)
       },
     }, '×'))
   })),
